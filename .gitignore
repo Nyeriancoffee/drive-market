@@ -1,0 +1,21 @@
+# Python and local tooling
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+
+# Local marketplace data may contain seller contact details and uploaded photos
+marketplace.sqlite3
+marketplace.sqlite3-*
+uploads/*
+!uploads/.gitkeep
+*.log
+
+# Editor and operating system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
