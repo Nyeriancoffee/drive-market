@@ -24,11 +24,12 @@ Create one digital marketplace where people can discover cars and spare parts, u
 - Broker profile information is public by default, with an opt-out. The vehicle owner's identity is a separate consent choice.
 - Buyers should be able to browse/contact, buy, and request dealer quotes. The exact purchase workflow and payment collection model are still undecided.
 - Desired payment coverage includes cash, debit/credit, mobile money, bank transfers, cryptocurrency, and financing/credit. Integrations should cover working platforms, selected by a performance index for regional reliability and coverage.
+- **Seller monetization:** Use a free entry option plus monthly subscriptions for brokers, dealerships, organizations and parts businesses. Support an M-Pesa approval prompt for each renewal and card auto-renew where available. Exact plan prices and listing limits remain configurable until confirmed. Paid listing promotion may be offered separately.
 - Garages, car hire, imports, and insurance are deferred for a later decision.
 
 ## First build slice
 
-This first implementation is a front-end prototype with realistic sample inventory. It demonstrates navigation between cars and parts, search/filtering, seller-type labels, vehicle/part detail views, favorites, seller inquiry and quote forms, seller listing entry with local photo upload and previews, and a payment-method selection preview. A local Python server stores listing records in SQLite and photos in an uploads folder on this computer. The browser-only fallback stores compressed photos in local storage. This is not yet hosted for shared access and does not connect to user accounts, WhatsApp, online checkout, lenders, crypto services, or payment providers.
+The current public site is a development preview on Render, backed by a Python server and SQLite/local photo storage. It demonstrates cars and parts browsing, search/filtering, seller labels, listing entry and a payment-method selection preview. It does not yet have seller accounts, subscription billing, live seller messaging, lenders, crypto services, or payment-provider integration. Render's free filesystem is temporary, so this preview is not a production marketplace. See [subscriptions and billing](subscriptions-and-billing.md) for the production capability plan.
 
 ## Initial product requirements
 
@@ -40,8 +41,11 @@ This first implementation is a front-end prototype with realistic sample invento
 6. Parts listings include compatible vehicle details and condition.
 7. Buyers can send a seller inquiry or request quotes for cars/parts.
 8. Sellers can start a listing with the correct seller category.
-9. Payment options have a designed extension point for Kenyan rails and later country-specific providers.
-10. Moderation, identity/authority verification, and payment-provider performance monitoring are required before production transactions.
+9. Public browsing does not require login; seller accounts are required to publish and manage listings.
+10. Enforce free and paid subscription entitlements on the server, including active-listing caps and expiry/grace behavior.
+11. Support M-Pesa approval per renewal and card auto-renew only where the selected provider supports it; verify all payment changes server-side.
+12. Payment options have a designed extension point for Kenyan rails and later country-specific providers.
+13. Moderation, identity/authority verification, durable storage, backups, and payment-provider performance monitoring are required before production transactions.
 
 ## Decisions still needed
 
@@ -49,6 +53,7 @@ This first implementation is a front-end prototype with realistic sample invento
 - What seller and vehicle checks the platform can actually perform.
 - Whether parts are paid directly to vendors, through platform checkout, or both.
 - First payment/financing partners and payment settlement model.
+- Exact seller subscription prices, included active listing counts, billing interval and grace period.
 - How an East Africa payment performance index is scored and maintained.
 - Final brand name, visual identity, and target countries after Kenya.
 

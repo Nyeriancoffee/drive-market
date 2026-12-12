@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import hmac
 import logging
 import mimetypes
 import os
@@ -60,6 +62,9 @@ def initialize():
             photos TEXT NOT NULL,
             created_at TEXT NOT NULL
         )""")
+        columns = {row[1] for row in db.execute("PRAGMA table_info(listings)")}
+        if "owner_token_hash" not in columns:
+            db.execute("ALTER TABLE listings ADD COLUMN owner_token_hash TEXT")
 
 
 def image_signature_ok(content_type: str, content: bytes) -> bool:
@@ -131,6 +136,31 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
             return self.send_json(200, [listing_from_row(row) for row in rows])
         return super().do_GET()
 
+    def do_DELETE(self):
+        path_parts = [part for part in urlsplit(self.path).path.split("/") if part]
+        if len(path_parts) != 3 or path_parts[:2] != ["api", "listings"]:
+            return self.send_json(404, {"error": "Listing not found."})
+        listing_id = path_parts[2]
+        owner_token = self.headers.get("X-Listing-Owner-Token", "")
+        if not owner_token:
+            return self.send_json(401, {"error": "This device does not have the listing owner key."})
+        token_hash = hashlib.sha256(owner_token.encode("utf-8")).hexdigest()
+        with connect_db() as db:
+            row = db.execute("SELECT photos, owner_token_hash FROM listings WHERE id = ?", (listing_id,)).fetchone()
+            if row is None:
+                return self.send_json(404, {"error": "Listing not found."})
+            stored_hash = row["owner_token_hash"]
+            if not stored_hash or not hmac.compare_digest(stored_hash, token_hash):
+                return self.send_json(403, {"error": "This device is not authorized to delete this listing."})
+            photos = json.loads(row["photos"])
+            db.execute("DELETE FROM listings WHERE id = ?", (listing_id,))
+        upload_root = UPLOADS.resolve()
+        for photo in photos:
+            image_path = (UPLOADS / Path(photo).name).resolve()
+            if image_path.parent == upload_root:
+                image_path.unlink(missing_ok=True)
+        return self.send_json(200, {"deleted": True, "id": listing_id})
+
     def do_POST(self):
         if urlsplit(self.path).path != "/api/listings":
             return self.send_json(404, {"error": "Endpoint not found."})
@@ -177,6 +207,10 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
             return self.send_json(400, {"error": "Missing required fields: " + ", ".join(missing)})
         if fields["kind"] not in ("cars", "parts"):
             return self.send_json(400, {"error": "Choose a car or spare-part listing."})
+        owner_token = fields.get("owner_token", "")
+        if owner_token and len(owner_token) < 32:
+            return self.send_json(400, {"error": "Invalid listing owner key."})
+        owner_token_hash = hashlib.sha256(owner_token.encode("utf-8")).hexdigest() if owner_token else None
         try:
             price = int(fields["price"])
             if price < 1:
@@ -213,13 +247,13 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                 db.execute("""INSERT INTO listings (
                     id, kind, year, make, model, trim, body, price, location, mileage,
                     fuel, transmission, seller_type, seller_name, seller_phone,
-                    broker_public, condition, description, photos, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    broker_public, condition, description, photos, created_at, owner_token_hash
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (listing_id, kind, fields["year"], fields["make"], fields["model"], trim,
                      body, price, fields["location"], mileage, fuel, transmission, role,
                      fields["seller_name"], fields["seller_phone"],
                      1 if fields.get("broker_public", "true").lower() == "true" else 0,
-                     fields["condition"], fields["description"], json.dumps(stored_names), now))
+                     fields["condition"], fields["description"], json.dumps(stored_names), now, owner_token_hash))
                 row = db.execute("SELECT * FROM listings WHERE id = ?", (listing_id,)).fetchone()
             return self.send_json(201, listing_from_row(row))
         except Exception as error:
