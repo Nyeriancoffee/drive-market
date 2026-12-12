@@ -90,4 +90,10 @@ These are research-backed candidates, not final commitments:
 
 This desk research uses public product pages, help/FAQ content, seller pages and terms available on 11 December 2026. It records what sites publicly describe; it does not independently validate stock, safety, service performance, checkout, payment handling or delivery. Features, prices, policies and availability change. These are product references, not recommendations to copy branding, text or visual design.
 
+## 8. Mock stock pricing references
+
+The prototype's demo inventory uses common Kenya listings and approximate asking prices, not live stock or price guidance. Current public examples show 2010 Toyota Vitz listings across roughly KSh 490,000–880,000, 2017 Toyota Probox examples commonly around KSh 900,000–1,350,000, and 2019 Mazda CX-5 examples around KSh 2,750,000–3,450,000. Parts examples include Vitz brake pads near KSh 5,200, a Toyota 1NZ alternator near KSh 7,500, an Axio headlamp around KSh 8,000, and a Note e-Power inverter around KSh 57,000. These amounts vary by condition, grade, chassis, seller, stock and date; each mock listing is labeled as sample content.
+
+Sources checked 12 December 2026: [Cars45 2010 Toyota Vitz listings](https://www.cars45.co.ke/listing/toyota/vitz/2010), [Cars45 2017 Toyota Probox listings](https://www.cars45.co.ke/listing/toyota/probox/2017), [Garika 2019 Mazda CX-5 listings](https://garika.co.ke/used-cars/mazda/cx-5/2019), [Vitz brake pads](https://rmotorparts.com/products/toyota-toyota-vitz-brake-pads--f476bb84-8984-4bde-9c9d-7e0c7a30017d), [Toyota 1NZ alternator listing](https://jiji.co.ke/nairobi-central/car-parts-and-accessories/toyota-1nz-alternator-for-probox-fielder-nze-axio-premio-l14KnPrnUwa0Gbn0rJWHpSXZ.html), [Toyota Axio headlamp](https://www.mspares.co.ke/shop/single_product/1050), and [Nissan Note e-Power inverter](https://www.calhanautotechsolutions.co.ke/shop/batteries).
+
 
