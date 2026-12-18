@@ -9,12 +9,14 @@ import mimetypes
 import os
 import sqlite3
 import uuid
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from email import policy
 from email.parser import BytesParser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MARKETPLACE_DATA_DIR", ROOT)).resolve()
@@ -73,6 +75,17 @@ def initialize():
         db.execute("""CREATE TABLE IF NOT EXISTS demo_listing_controls (
             id TEXT PRIMARY KEY,
             status TEXT NOT NULL DEFAULT 'active'
+        )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS listing_payments (
+            reference TEXT PRIMARY KEY,
+            email TEXT NOT NULL,
+            seller_type TEXT NOT NULL,
+            plan TEXT NOT NULL,
+            amount_kes INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at TEXT NOT NULL,
+            verified_at TEXT,
+            consumed_at TEXT
         )""")
 
 
@@ -137,6 +150,58 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    @staticmethod
+    def listing_fee(seller_type, plan, payment_method):
+        if payment_method.startswith(("usdt-", "usdc-", "bitcoin-")):
+            raise ValueError("Crypto checkout is not configured yet. Choose M-Pesa, Airtel Money, card, PesaLink, Apple Pay, or Google Pay.")
+        if seller_type == "Private owner":
+            fees = {"private-7": 500, "private-30": 1500}
+            if plan not in fees:
+                raise ValueError("Choose a valid private vehicle listing period.")
+            return fees[plan]
+        if seller_type in ("Broker / agent", "Dealership", "Organization / fleet", "Organization"):
+            fees = {"starter-weekly": 750, "starter-monthly": 2250}
+            if plan in ("growth", "pro", "fleet"):
+                raise ValueError("This stock capacity needs a confirmed quote before payment.")
+            if plan not in fees:
+                raise ValueError("Choose a valid broker or dealer plan.")
+            return fees[plan]
+        raise ValueError("Paid vehicle advertising is only configured for private sellers, brokers, and dealers.")
+
+    def paystack_request(self, endpoint, payload=None):
+        secret = os.environ.get("PAYSTACK_SECRET_KEY", "").strip()
+        if not secret:
+            raise RuntimeError("Online payment is not configured yet. Add PAYSTACK_SECRET_KEY to the Render service environment.")
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        request = urllib.request.Request(
+            "https://api.paystack.co" + endpoint,
+            data=data,
+            headers={"Authorization": "Bearer " + secret, "Content-Type": "application/json"},
+            method="POST" if data is not None else "GET",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            logging.warning("Paystack returned HTTP %s for %s", error.code, endpoint)
+            raise RuntimeError("Payment provider could not process the request. Check the Paystack test key and account setup.") from error
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
+            logging.warning("Paystack request failed for %s: %s", endpoint, error)
+            raise RuntimeError("Could not reach the payment provider. Please retry in a moment.") from error
+
+    def read_json_body(self, max_bytes=65536):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return None
+        if length <= 0 or length > max_bytes:
+            return None
+        try:
+            value = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return None
+        return value if isinstance(value, dict) else None
+
     def require_admin(self):
         username = os.environ.get("ADMIN_USERNAME", "")
         password = os.environ.get("ADMIN_PASSWORD", "")
@@ -181,6 +246,29 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
+        if path == "/api/listing-payments/verify":
+            reference = parse_qs(urlsplit(self.path).query).get("reference", [""])[0]
+            if not reference or len(reference) > 80:
+                return self.send_json(400, {"error": "A valid payment reference is required."})
+            with connect_db() as db:
+                payment = db.execute("SELECT * FROM listing_payments WHERE reference = ?", (reference,)).fetchone()
+            if payment is None:
+                return self.send_json(404, {"error": "Payment reference not found."})
+            try:
+                result = self.paystack_request("/transaction/verify/" + reference)
+            except RuntimeError as error:
+                return self.send_json(503, {"error": str(error)})
+            data = result.get("data", {}) if result.get("status") else {}
+            paid = (data.get("status") == "success" and data.get("reference") == reference
+                    and data.get("currency") == "KES" and int(data.get("amount", 0)) == payment["amount_kes"] * 100)
+            if paid and payment["status"] != "used":
+                with connect_db() as db:
+                    db.execute("UPDATE listing_payments SET status = 'paid', verified_at = ? WHERE reference = ? AND status != 'used'",
+                               (datetime.now(timezone.utc).isoformat(), reference))
+                return self.send_json(200, {"status": "paid", "reference": reference})
+            if payment["status"] == "paid":
+                return self.send_json(200, {"status": "paid", "reference": reference})
+            return self.send_json(200, {"status": "pending", "reference": reference})
         if path in ("/admin", "/admin/"):
             self.path = "/admin.html"
             return super().do_GET()
@@ -269,7 +357,45 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
         return self.send_json(200, self.admin_listing_from_row(row))
 
     def do_POST(self):
-        if urlsplit(self.path).path != "/api/listings":
+        path = urlsplit(self.path).path
+        if path == "/api/listing-payments/initialize":
+            payload = self.read_json_body()
+            if payload is None:
+                return self.send_json(400, {"error": "Send valid payment details."})
+            email = str(payload.get("email", "")).strip().lower()
+            if len(email) > 254 or "@" not in email or "." not in email.rsplit("@", 1)[-1]:
+                return self.send_json(400, {"error": "Enter a valid email address for your payment receipt."})
+            seller_type = str(payload.get("seller_type", ""))
+            plan = str(payload.get("plan", ""))
+            payment_method = str(payload.get("payment_method", ""))
+            try:
+                amount_kes = self.listing_fee(seller_type, plan, payment_method)
+            except ValueError as error:
+                return self.send_json(400, {"error": str(error)})
+            reference = "dm_" + uuid.uuid4().hex
+            host = self.headers.get("Host", "drive-market-e-africa.onrender.com")
+            scheme = "https" if self.headers.get("X-Forwarded-Proto", "https") == "https" else "http"
+            try:
+                result = self.paystack_request("/transaction/initialize", {
+                    "email": email,
+                    "amount": str(amount_kes * 100),
+                    "currency": "KES",
+                    "reference": reference,
+                    "callback_url": f"{scheme}://{host}/",
+                    "metadata": {"purpose": "Drive Market vehicle listing fee", "plan": plan,
+                                 "seller_type": seller_type, "preferred_payment_method": payment_method},
+                })
+            except RuntimeError as error:
+                return self.send_json(503, {"error": str(error)})
+            if not result.get("status") or not result.get("data", {}).get("authorization_url"):
+                return self.send_json(502, {"error": "The payment provider did not return a checkout link."})
+            with connect_db() as db:
+                db.execute("INSERT INTO listing_payments (reference, email, seller_type, plan, amount_kes, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                           (reference, email, seller_type, plan, amount_kes, datetime.now(timezone.utc).isoformat()))
+            return self.send_json(201, {"reference": reference, "authorization_url": result["data"]["authorization_url"],
+                                        "amount_kes": amount_kes})
+
+        if path != "/api/listings":
             return self.send_json(404, {"error": "Endpoint not found."})
 
         try:
@@ -314,6 +440,16 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
             return self.send_json(400, {"error": "Missing required fields: " + ", ".join(missing)})
         if fields["kind"] not in ("cars", "parts"):
             return self.send_json(400, {"error": "Choose a car or spare-part listing."})
+        payment_reference = fields.get("payment_reference", "")
+        if fields["kind"] == "cars":
+            if not payment_reference:
+                return self.send_json(402, {"error": "Pay the vehicle listing fee and verify payment before submitting photos."})
+            with connect_db() as db:
+                payment = db.execute("SELECT seller_type, status FROM listing_payments WHERE reference = ?", (payment_reference,)).fetchone()
+            if payment is None or payment["status"] != "paid":
+                return self.send_json(402, {"error": "The listing fee has not been verified. Complete checkout before submitting photos."})
+            if payment["seller_type"] != fields["seller_type"]:
+                return self.send_json(403, {"error": "The verified payment plan does not match this seller type."})
         owner_token = fields.get("owner_token", "")
         if owner_token and len(owner_token) < 32:
             return self.send_json(400, {"error": "Invalid listing owner key."})
@@ -351,6 +487,11 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
             transmission = "New" if kind == "parts" else fields.get("transmission", "Automatic")
 
             with connect_db() as db:
+                if payment_reference:
+                    cursor = db.execute("UPDATE listing_payments SET status = 'used', consumed_at = ? WHERE reference = ? AND status = 'paid'",
+                                        (now, payment_reference))
+                    if cursor.rowcount != 1:
+                        raise RuntimeError("This verified listing fee was already used. Please start a new checkout.")
                 db.execute("""INSERT INTO listings (
                     id, kind, year, make, model, trim, body, price, location, mileage,
                     fuel, transmission, seller_type, seller_name, seller_phone,
