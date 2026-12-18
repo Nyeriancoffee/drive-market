@@ -29,7 +29,7 @@ Create one digital marketplace where people can discover cars and spare parts, u
 
 ## First build slice
 
-The current public site is a development preview on Render, backed by a Python server and SQLite/local photo storage. It demonstrates cars and parts browsing, search/filtering, seller labels, listing entry and a payment-method selection preview. It does not yet have seller accounts, subscription billing, live seller messaging, lenders, crypto services, or payment-provider integration. Render's free filesystem is temporary, so this preview is not a production marketplace. See [subscriptions and billing](subscriptions-and-billing.md) for the production capability plan.
+The current public site is a development preview on Render, backed by a Python server and SQLite/local photo storage. It demonstrates cars and parts browsing, search/filtering, seller labels, listing entry, and a payment-method selection preview. A protected admin dashboard at `/admin` supports review, hiding/restoring, and deleting seller-submitted listings. Seller accounts, subscription billing, live seller messaging, lenders, crypto services, and payment-provider integration are not yet implemented. Render's free filesystem is temporary, so this preview is not a production marketplace. See [subscriptions and billing](subscriptions-and-billing.md) for the production capability plan and [admin dashboard](admin-dashboard.md) for its setup.
 
 ## Initial product requirements
 
@@ -46,6 +46,7 @@ The current public site is a development preview on Render, backed by a Python s
 11. Support M-Pesa approval per renewal and card auto-renew only where the selected provider supports it; verify all payment changes server-side.
 12. Payment options have a designed extension point for Kenyan rails and later country-specific providers.
 13. Moderation, identity/authority verification, durable storage, backups, and payment-provider performance monitoring are required before production transactions.
+14. Admin access is protected by server-side credentials; admins can review, hide/restore demo and seller listings, and permanently delete seller submissions with their uploaded photos.
 
 ## Decisions still needed
 

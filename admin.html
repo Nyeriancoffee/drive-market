@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#14251c">
+  <title>Admin · Drive Market</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="admin.css?v=20261218-admin1">
+  <script src="admin.js?v=20261218-admin1" defer></script>
+</head>
+<body>
+  <header class="admin-topbar">
+    <a class="admin-brand" href="/"><span class="admin-mark">D</span><span>drive<span class="brand-muted">market</span><small>ADMINISTRATION</small></span></a>
+    <a class="site-link" href="/">View marketplace ↗</a>
+  </header>
+
+  <main class="admin-main">
+    <section class="login-panel" id="login-panel">
+      <div class="eyebrow">PRIVATE WORKSPACE</div>
+      <h1>Admin sign in</h1>
+      <p>Sign in to review and manage seller submitted listings.</p>
+      <form id="login-form">
+        <label for="admin-username">Username</label>
+        <input id="admin-username" name="username" autocomplete="username" required>
+        <label for="admin-password">Password</label>
+        <input id="admin-password" name="password" type="password" autocomplete="current-password" required>
+        <p class="form-message" id="login-message" role="status"></p>
+        <button class="primary-button" type="submit">Sign in <span>↗</span></button>
+      </form>
+      <p class="security-note">Admin credentials must be configured in the Render environment before sign in is available.</p>
+    </section>
+
+    <section class="dashboard hidden" id="dashboard">
+      <div class="dashboard-heading">
+        <div><div class="eyebrow">MARKETPLACE CONTROL</div><h1>Listings</h1><p>Review seller submissions and control what appears in the marketplace.</p></div>
+        <div class="heading-actions"><button class="secondary-button" id="refresh-listings" type="button">↻ Refresh</button><button class="secondary-button" id="sign-out" type="button">Sign out</button></div>
+      </div>
+      <div class="stat-grid" aria-label="Listing totals">
+        <article class="stat-card"><span>All marketplace listings</span><strong id="total-count">0</strong></article>
+        <article class="stat-card"><span>Visible</span><strong id="active-count">0</strong></article>
+        <article class="stat-card"><span>Hidden</span><strong id="hidden-count">0</strong></article>
+      </div>
+      <div class="inventory-panel">
+        <div class="toolbar">
+          <div><h2>Marketplace inventory</h2><p id="listing-summary">Loading listings…</p></div>
+          <div class="filters"><label class="search-label" for="admin-search">Search<input id="admin-search" type="search" placeholder="Make, seller or location"></label><label for="status-filter">Status<select id="status-filter"><option value="all">All listings</option><option value="active">Visible</option><option value="hidden">Hidden</option></select></label></div>
+        </div>
+        <div class="table-scroll"><table><thead><tr><th>Listing</th><th>Seller</th><th>Price</th><th>Status</th><th>Manage</th></tr></thead><tbody id="listing-rows"></tbody></table></div>
+        <div class="empty-state hidden" id="empty-state"><div class="empty-mark">⌕</div><h3>No listings found</h3><p>Try clearing the search or status filter.</p></div>
+      </div>
+      <aside class="demo-note"><strong>Sample and seller listings</strong><span>Demo samples can be hidden or restored. Seller submissions can be hidden, restored, or permanently deleted with their uploaded photos.</span></aside>
+      <p class="dashboard-message" id="dashboard-message" role="status"></p>
+    </section>
+  </main>
+  <footer class="admin-footer">Drive Market · Kenya · Admin tools</footer>
+</body>
+</html>

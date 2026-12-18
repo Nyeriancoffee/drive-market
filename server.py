@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import hashlib
 import hmac
+import base64
 import logging
 import mimetypes
 import os
@@ -19,6 +20,7 @@ ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MARKETPLACE_DATA_DIR", ROOT)).resolve()
 UPLOADS = DATA_DIR / "uploads"
 DATABASE = DATA_DIR / "marketplace.sqlite3"
+DEMO_INVENTORY = ROOT / "demo-listings.json"
 HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8010"))
 MAX_REQUEST = 45 * 1024 * 1024
@@ -60,11 +62,18 @@ def initialize():
             condition TEXT NOT NULL,
             description TEXT NOT NULL,
             photos TEXT NOT NULL,
-            created_at TEXT NOT NULL
+            created_at TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active'
         )""")
         columns = {row[1] for row in db.execute("PRAGMA table_info(listings)")}
         if "owner_token_hash" not in columns:
             db.execute("ALTER TABLE listings ADD COLUMN owner_token_hash TEXT")
+        if "status" not in columns:
+            db.execute("ALTER TABLE listings ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
+        db.execute("""CREATE TABLE IF NOT EXISTS demo_listing_controls (
+            id TEXT PRIMARY KEY,
+            status TEXT NOT NULL DEFAULT 'active'
+        )""")
 
 
 def image_signature_ok(content_type: str, content: bytes) -> bool:
@@ -128,16 +137,89 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def require_admin(self):
+        username = os.environ.get("ADMIN_USERNAME", "")
+        password = os.environ.get("ADMIN_PASSWORD", "")
+        if not username or ":" in username or len(password) < 16:
+            self.send_json(503, {"error": "Admin access is not configured. Set ADMIN_USERNAME and a 16-character ADMIN_PASSWORD."})
+            return False
+        authorization = self.headers.get("Authorization", "")
+        try:
+            scheme, encoded = authorization.split(" ", 1)
+            supplied = base64.b64decode(encoded, validate=True).decode("utf-8") if scheme.lower() == "basic" else ""
+        except (ValueError, UnicodeDecodeError):
+            supplied = ""
+        if not hmac.compare_digest(supplied, f"{username}:{password}"):
+            self.send_json(401, {"error": "Admin sign in failed. Check your username and password."})
+            return False
+        return True
+
+    @staticmethod
+    def admin_listing_from_row(row):
+        listing = listing_from_row(row)
+        listing["sellerPhone"] = row["seller_phone"]
+        listing["status"] = row["status"]
+        listing["createdAt"] = row["created_at"]
+        listing["source"] = "seller"
+        return listing
+
+    @staticmethod
+    def demo_inventory():
+        with DEMO_INVENTORY.open("r", encoding="utf-8") as source:
+            return json.load(source)
+
+    @staticmethod
+    def admin_demo_listing(item, status):
+        return {**item, "sellerPhone": "", "status": status, "createdAt": "Demo sample", "source": "demo"}
+
+    def remove_listing_photos(self, photos):
+        upload_root = UPLOADS.resolve()
+        for photo in photos:
+            image_path = (UPLOADS / Path(photo).name).resolve()
+            if image_path.parent == upload_root:
+                image_path.unlink(missing_ok=True)
+
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == "/api/listings":
+        if path in ("/admin", "/admin/"):
+            self.path = "/admin.html"
+            return super().do_GET()
+        if path == "/api/admin/listings":
+            if not self.require_admin():
+                return
             with connect_db() as db:
                 rows = db.execute("SELECT * FROM listings ORDER BY created_at DESC").fetchall()
+                controls = {row["id"]: row["status"] for row in db.execute("SELECT id, status FROM demo_listing_controls")}
+            seller_listings = [self.admin_listing_from_row(row) for row in rows]
+            demo_listings = [self.admin_demo_listing(item, controls.get(item["id"], "active")) for item in self.demo_inventory()]
+            return self.send_json(200, seller_listings + demo_listings)
+        if path == "/api/demo-listings":
+            with connect_db() as db:
+                controls = {row["id"]: row["status"] for row in db.execute("SELECT id, status FROM demo_listing_controls")}
+            visible = [item for item in self.demo_inventory() if controls.get(item["id"], "active") == "active"]
+            return self.send_json(200, visible)
+        if path == "/api/listings":
+            with connect_db() as db:
+                rows = db.execute("SELECT * FROM listings WHERE status = 'active' ORDER BY created_at DESC").fetchall()
             return self.send_json(200, [listing_from_row(row) for row in rows])
         return super().do_GET()
 
     def do_DELETE(self):
         path_parts = [part for part in urlsplit(self.path).path.split("/") if part]
+        if len(path_parts) == 4 and path_parts[:3] == ["api", "admin", "listings"]:
+            if not self.require_admin():
+                return
+            listing_id = path_parts[3]
+            if any(item["id"] == listing_id for item in self.demo_inventory()):
+                return self.send_json(409, {"error": "Demo inventory cannot be permanently deleted. Hide it from the public site instead."})
+            with connect_db() as db:
+                row = db.execute("SELECT photos FROM listings WHERE id = ?", (listing_id,)).fetchone()
+                if row is None:
+                    return self.send_json(404, {"error": "Listing not found."})
+                photos = json.loads(row["photos"])
+                db.execute("DELETE FROM listings WHERE id = ?", (listing_id,))
+            self.remove_listing_photos(photos)
+            return self.send_json(200, {"deleted": True, "id": listing_id})
         if len(path_parts) != 3 or path_parts[:2] != ["api", "listings"]:
             return self.send_json(404, {"error": "Listing not found."})
         listing_id = path_parts[2]
@@ -154,12 +236,37 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                 return self.send_json(403, {"error": "This device is not authorized to delete this listing."})
             photos = json.loads(row["photos"])
             db.execute("DELETE FROM listings WHERE id = ?", (listing_id,))
-        upload_root = UPLOADS.resolve()
-        for photo in photos:
-            image_path = (UPLOADS / Path(photo).name).resolve()
-            if image_path.parent == upload_root:
-                image_path.unlink(missing_ok=True)
+        self.remove_listing_photos(photos)
         return self.send_json(200, {"deleted": True, "id": listing_id})
+
+    def do_PATCH(self):
+        path_parts = [part for part in urlsplit(self.path).path.split("/") if part]
+        if len(path_parts) != 4 or path_parts[:3] != ["api", "admin", "listings"]:
+            return self.send_json(404, {"error": "Endpoint not found."})
+        if not self.require_admin():
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length <= 0 or length > 4096:
+                raise ValueError
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
+            return self.send_json(400, {"error": "Send a valid listing status."})
+        status = payload.get("status") if isinstance(payload, dict) else None
+        if status not in ("active", "hidden"):
+            return self.send_json(400, {"error": "Status must be active or hidden."})
+        listing_id = path_parts[3]
+        demo_item = next((item for item in self.demo_inventory() if item["id"] == listing_id), None)
+        if demo_item:
+            with connect_db() as db:
+                db.execute("INSERT INTO demo_listing_controls (id, status) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET status = excluded.status", (listing_id, status))
+            return self.send_json(200, self.admin_demo_listing(demo_item, status))
+        with connect_db() as db:
+            cursor = db.execute("UPDATE listings SET status = ? WHERE id = ?", (status, listing_id))
+            if cursor.rowcount == 0:
+                return self.send_json(404, {"error": "Listing not found."})
+            row = db.execute("SELECT * FROM listings WHERE id = ?", (listing_id,)).fetchone()
+        return self.send_json(200, self.admin_listing_from_row(row))
 
     def do_POST(self):
         if urlsplit(self.path).path != "/api/listings":
