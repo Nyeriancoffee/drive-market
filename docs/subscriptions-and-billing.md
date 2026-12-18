@@ -40,7 +40,10 @@ Market examples show different approaches: [Automart](https://www.automart.co.ke
 
 ## Payment behavior
 
-Paystack is a candidate Kenya payment provider, not a final provider selection. Its Kenya documentation lists cards, M-Pesa, Airtel Money, PesaLink and Apple Pay as channels. Its subscription documentation says automated subscriptions are charged via bank card, and its support documentation says M-Pesa is not currently available for recurring charges. Therefore:
+Paystack is a candidate Kenya payment provider, not a final provider selection. Its Kenya documentation lists cards, M-Pesa, Airtel Money, PesaLink, Apple Pay and Google Pay as channels. Its subscription documentation says automated subscriptions are charged via bank card, and its support documentation says M-Pesa is not currently available for recurring charges. Therefore:
+
+- The seller fee selector should offer M-Pesa, Airtel Money, Visa/Mastercard, PesaLink, Apple Pay and Google Pay, subject to provider, account, device and checkout support. These are payment-method choices, not separate pricing plans. The current UI captures the preferred method only; no checkout is connected yet.
+- Brokers and dealers can select the public plan capacities: Starter (up to 10 cars) at KES 750/week or KES 2,250/month (derived from the FAQ's approximate 25% monthly discount), Growth (up to 50), Pro (up to 150), and Fleet (up to 300). The larger plans require a configured quote and must not be presented as payable until their exact prices are approved.
 
 - **Card:** Offer auto-renew only after the customer explicitly authorizes recurring card billing through the provider's hosted or compliant checkout.
 - **M-Pesa:** Create an invoice for each cycle and ask the seller to approve the payment prompt. Extend the subscription only after server-side verification confirms successful payment.
