@@ -8,6 +8,12 @@ function adminPhoneLink(value){
   if(!/^\+?\d{7,15}$/.test(dial))return `<small>Contact · ${escapeHtml(value)}</small>`;
   return `<small>Contact · <a href="tel:${escapeHtml(dial)}">${escapeHtml(value)}</a></small>`;
 }
+function adminEmailLink(value){
+  if(!value)return '<small>Email not recorded</small>';
+  const address=String(value).trim();
+  const href='mailto:'+encodeURIComponent(address).replace('%40','@');
+  return `<small>Email · <a href="${escapeHtml(href)}">${escapeHtml(address)}</a></small>`;
+}
 function formatTimestamp(value){
   if(!value)return '—';
   const date=new Date(value);

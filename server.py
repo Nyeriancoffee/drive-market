@@ -77,6 +77,8 @@ def initialize():
         columns = {row[1] for row in db.execute("PRAGMA table_info(listings)")}
         if "owner_token_hash" not in columns:
             db.execute("ALTER TABLE listings ADD COLUMN owner_token_hash TEXT")
+        if "seller_email" not in columns:
+            db.execute("ALTER TABLE listings ADD COLUMN seller_email TEXT")
         if "status" not in columns:
             db.execute("ALTER TABLE listings ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
         db.execute("""CREATE TABLE IF NOT EXISTS demo_listing_controls (
@@ -275,7 +277,9 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
     @staticmethod
     def admin_listing_from_row(row):
         listing = listing_from_row(row)
+        listing["sellerName"] = row["seller_name"]
         listing["sellerPhone"] = row["seller_phone"]
+        listing["sellerEmail"] = row["seller_email"] or ""
         listing["status"] = row["status"]
         listing["createdAt"] = row["created_at"]
         listing["source"] = "seller"
@@ -585,6 +589,9 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
             return self.send_json(400, {"error": "Missing required fields: " + ", ".join(missing)})
         if fields["kind"] not in ("cars", "parts"):
             return self.send_json(400, {"error": "Choose a car or spare-part listing."})
+        seller_email = fields.get("seller_email", "").strip().lower()
+        if seller_email and (len(seller_email) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", seller_email)):
+            return self.send_json(400, {"error": "Enter a valid seller contact email."})
         payment_reference = fields.get("payment_reference", "")
         if fields["kind"] == "cars":
             if not payment_reference:
@@ -640,13 +647,13 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                 db.execute("""INSERT INTO listings (
                     id, kind, year, make, model, trim, body, price, location, mileage,
                     fuel, transmission, seller_type, seller_name, seller_phone,
-                    broker_public, condition, description, photos, created_at, owner_token_hash
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    broker_public, condition, description, photos, created_at, owner_token_hash, seller_email
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (listing_id, kind, fields["year"], fields["make"], fields["model"], trim,
                      body, price, fields["location"], mileage, fuel, transmission, role,
                      fields["seller_name"], fields["seller_phone"],
                      1 if fields.get("broker_public", "true").lower() == "true" else 0,
-                     fields["condition"], fields["description"], json.dumps(stored_names), now, owner_token_hash))
+                     fields["condition"], fields["description"], json.dumps(stored_names), now, owner_token_hash, seller_email))
                 row = db.execute("SELECT * FROM listings WHERE id = ?", (listing_id,)).fetchone()
             return self.send_json(201, listing_from_row(row))
         except Exception as error:
