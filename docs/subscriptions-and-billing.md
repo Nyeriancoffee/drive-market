@@ -93,6 +93,12 @@ Provider sources: [Kenya payment channels](https://paystack.com/docs/v2/ke/payme
 
 Render can host development previews, but production configuration should be portable through `DATABASE_URL`, object-storage settings, payment-provider keys, webhook secrets, app base URL and email/SMS credentials. Secrets belong in the host's secret manager, never in Git. Paystack checkout requires `PAYSTACK_SECRET_KEY` in the host's secret environment. The Render blueprint declares this variable without a value; set a Paystack test secret key in the Drive Market web service before testing checkout, then use a live key only after merchant approval and production readiness. Never put the secret in Git or chat. Listings without a matching server-verified paid reference are rejected before photo files are written. Crypto methods remain unavailable until a supported receiving address and transaction verification/monitoring method are configured. Spare-parts listing prices remain undecided and are outside this vehicle-fee checkout.
 
+### M-Pesa listing payments
+
+Selecting M-Pesa asks for the Kenyan number that should receive the prompt. The server calculates the fee and starts a Paystack mobile money charge. The browser checks the reference until the server verifies the amount and currency. Photos are uploaded only after verification. Retrying an unconfirmed request uses the same reference to reduce duplicate prompts.
+
+Paystack test keys simulate M-Pesa using 0710000000 without sending a real phone prompt. A real STK prompt requires an approved Paystack live account, a live secret key and an eligible M-Pesa number. Keep the key in the Render environment. Never share it in chat or commit it to Git.
+
 ## Launch measures
 
 - Active paying business sellers and subscription renewal rate.

@@ -7,6 +7,7 @@ import base64
 import logging
 import mimetypes
 import os
+import re
 import sqlite3
 import uuid
 import urllib.error
@@ -268,6 +269,8 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                 return self.send_json(200, {"status": "paid", "reference": reference})
             if payment["status"] == "paid":
                 return self.send_json(200, {"status": "paid", "reference": reference})
+            if data.get("status") in ("failed", "abandoned", "reversed"):
+                return self.send_json(200, {"status": "failed", "reference": reference})
             return self.send_json(200, {"status": "pending", "reference": reference})
         if path in ("/admin", "/admin/"):
             self.path = "/admin.html"
@@ -372,7 +375,39 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                 amount_kes = self.listing_fee(seller_type, plan, payment_method)
             except ValueError as error:
                 return self.send_json(400, {"error": str(error)})
-            reference = "dm_" + uuid.uuid4().hex
+            if payment_method == "M-Pesa":
+                phone = re.sub(r"[\s()\-]", "", str(payload.get("phone", "")))
+                match = re.fullmatch(r"(?:\+?254|0)([17]\d{8})", phone)
+                if not match:
+                    return self.send_json(400, {"error": "Enter a valid Kenyan M-Pesa number, such as 0712345678."})
+                secret = os.environ.get("PAYSTACK_SECRET_KEY", "").strip()
+                if not secret:
+                    return self.send_json(503, {"error": "Paystack is not configured on the server."})
+                request_id = str(payload.get("request_id", ""))
+                if not re.fullmatch(r"[a-f0-9]{32}", request_id):
+                    return self.send_json(400, {"error": "A valid payment request ID is required."})
+                reference = "dm-" + request_id
+                with connect_db() as db:
+                    inserted = db.execute("INSERT OR IGNORE INTO listing_payments (reference, email, seller_type, plan, amount_kes, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                                          (reference, email, seller_type, plan, amount_kes, datetime.now(timezone.utc).isoformat())).rowcount
+                    existing = db.execute("SELECT * FROM listing_payments WHERE reference = ?", (reference,)).fetchone()
+                    if (existing["email"], existing["seller_type"], existing["plan"]) != (email, seller_type, plan):
+                        return self.send_json(409, {"error": "This payment request belongs to different listing details."})
+                if not inserted:
+                    return self.send_json(200, {"reference": reference, "amount_kes": amount_kes, "test_mode": secret.startswith("sk_test_"), "status": "pending"})
+                try:
+                    result = self.paystack_request("/charge", {
+                        "email": email, "amount": amount_kes * 100, "currency": "KES", "reference": reference,
+                        "mobile_money": {"phone": "254" + match.group(1), "provider": "mpesa"},
+                        "metadata": {"purpose": "Drive Market vehicle listing fee", "plan": plan, "seller_type": seller_type},
+                    })
+                    if not result.get("status"):
+                        return self.send_json(502, {"error": "Paystack could not start the M-Pesa request. Check your Paystack account before retrying."})
+                except RuntimeError:
+                    # A timeout can occur after the provider accepted the charge. Keep the reference for verification.
+                    return self.send_json(202, {"reference": reference, "amount_kes": amount_kes, "test_mode": secret.startswith("sk_test_"), "status": "pending"})
+                return self.send_json(201, {"reference": reference, "amount_kes": amount_kes, "test_mode": secret.startswith("sk_test_"), "status": "pending"})
+            reference = "dm-" + uuid.uuid4().hex
             host = self.headers.get("Host", "drive-market-e-africa.onrender.com")
             scheme = "https" if self.headers.get("X-Forwarded-Proto", "https") == "https" else "http"
             try:
