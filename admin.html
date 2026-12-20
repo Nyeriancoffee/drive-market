@@ -9,8 +9,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="admin.css?v=20261219-admin2">
-  <script src="admin.js?v=20261218-admin1" defer></script>
+  <link rel="stylesheet" href="admin.css?v=20261220-admin3">
+  <script src="admin.js?v=20261220-admin3" defer></script>
+  <script src="admin-tools.js?v=20261220-admin3" defer></script>
 </head>
 <body>
   <header class="admin-topbar">
@@ -36,7 +37,7 @@
 
     <section class="dashboard hidden" id="dashboard">
       <div class="dashboard-heading">
-        <div><div class="eyebrow">MARKETPLACE CONTROL</div><h1>Listings</h1><p>Review seller submissions and control what appears in the marketplace.</p></div>
+        <div><div class="eyebrow">MARKETPLACE CONTROL</div><h1>Admin dashboard</h1><p>Manage inventory, offers and transaction records.</p></div>
         <div class="heading-actions"><button class="secondary-button" id="refresh-listings" type="button">↻ Refresh</button><button class="secondary-button" id="sign-out" type="button">Sign out</button></div>
       </div>
       <div class="stat-grid" aria-label="Listing totals">
@@ -53,9 +54,30 @@
         <div class="empty-state hidden" id="empty-state"><div class="empty-mark">⌕</div><h3>No listings found</h3><p>Try clearing the search or status filter.</p></div>
       </div>
       <aside class="demo-note"><strong>Sample and seller listings</strong><span>Demo samples can be hidden or restored. Seller submissions can be hidden, restored, or permanently deleted with their uploaded photos.</span></aside>
+      <section class="inventory-panel transaction-panel">
+        <div class="toolbar"><div><h2>Transaction log</h2><p>Listing fee payments and inventory status changes, most recent 500 of each.</p></div><button class="secondary-button" id="refresh-transactions" type="button">↻ Refresh log</button></div>
+        <h3 class="log-heading">Listing fee payments</h3>
+        <div class="table-scroll"><table><thead><tr><th>Reference</th><th>Seller</th><th>Amount</th><th>Status</th><th>Created</th></tr></thead><tbody id="payment-rows"></tbody></table></div>
+        <h3 class="log-heading">Inventory activity</h3>
+        <div class="table-scroll"><table><thead><tr><th>Listing</th><th>Change</th><th>Details</th><th>Date</th></tr></thead><tbody id="activity-rows"></tbody></table></div>
+        <p id="log-message" class="dashboard-message" role="status"></p>
+      </section>
       <p class="dashboard-message" id="dashboard-message" role="status"></p>
     </section>
   </main>
+  <dialog id="listing-editor" class="editor-dialog">
+    <form id="listing-editor-form">
+      <h2>Manage listing</h2><p id="editor-name"></p>
+      <label for="editor-availability">Availability</label>
+      <select id="editor-availability"><option value="available">Available</option><option value="pending">Pending transaction</option><option value="sold">Sold</option><option value="out_of_stock">Out of stock</option></select>
+      <label for="editor-promotion">Offer label</label>
+      <select id="editor-promotion"><option value="none">No offer</option><option value="on_offer">On offer</option><option value="discounted">Discounted</option><option value="holiday">Holiday offer</option></select>
+      <label for="editor-price">Offer price in KES (optional for on offer or holiday)</label><input id="editor-price" type="number" min="1" step="1">
+      <label for="editor-end">Offer end date (optional)</label><input id="editor-end" type="date">
+      <p id="editor-message" class="form-message" role="status"></p>
+      <div class="heading-actions"><button class="primary-button" type="submit">Save changes</button><button class="secondary-button" id="editor-cancel" type="button">Cancel</button></div>
+    </form>
+  </dialog>
   <footer class="admin-footer">Drive Market · Kenya · Admin tools</footer>
 </body>
 </html>

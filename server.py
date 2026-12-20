@@ -12,6 +12,7 @@ import sqlite3
 import uuid
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from email import policy
 from email.parser import BytesParser
@@ -34,10 +35,15 @@ mimetypes.add_type("image/heic", ".heic")
 mimetypes.add_type("image/heif", ".heif")
 
 
+@contextmanager
 def connect_db():
     connection = sqlite3.connect(DATABASE)
     connection.row_factory = sqlite3.Row
-    return connection
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
 
 
 def initialize():
@@ -76,6 +82,14 @@ def initialize():
         db.execute("""CREATE TABLE IF NOT EXISTS demo_listing_controls (
             id TEXT PRIMARY KEY,
             status TEXT NOT NULL DEFAULT 'active'
+        )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS listing_merchandising (
+            id TEXT PRIMARY KEY, availability TEXT NOT NULL DEFAULT 'available',
+            promotion TEXT NOT NULL DEFAULT 'none', offer_price INTEGER, offer_end TEXT
+        )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS listing_activity (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, listing_id TEXT NOT NULL,
+            listing_name TEXT NOT NULL, action TEXT NOT NULL, details TEXT NOT NULL, created_at TEXT NOT NULL
         )""")
         db.execute("""CREATE TABLE IF NOT EXISTS listing_payments (
             reference TEXT PRIMARY KEY,
@@ -136,11 +150,49 @@ def listing_from_row(row):
     }
 
 
+def merchandising_map():
+    with connect_db() as db:
+        return {row["id"]: dict(row) for row in db.execute("SELECT * FROM listing_merchandising")}
+
+
+def apply_merchandising(item, controls, public=False):
+    control = controls.get(item["id"], {})
+    availability = control.get("availability", "available")
+    promotion = control.get("promotion", "none")
+    offer_price = control.get("offer_price")
+    offer_end = control.get("offer_end")
+    if public and offer_end and offer_end < datetime.now(timezone.utc).date().isoformat():
+        promotion, offer_price = "none", None
+    if public and availability != "available":
+        promotion, offer_price = "none", None
+    result = {**item, "availability": availability, "promotion": promotion,
+              "offerPrice": offer_price, "offerEnd": offer_end}
+    if public and promotion != "none" and offer_price is not None:
+        result["originalPrice"] = item["price"]
+        result["price"] = offer_price
+    return result
+
+
 class MarketplaceHandler(SimpleHTTPRequestHandler):
     server_version = "DriveMarketLocal/1.0"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT), **kwargs)
+
+    def translate_path(self, path):
+        route = urlsplit(path).path
+        if re.fullmatch(r"/uploads/[a-f0-9]{32}\.(?:jpg|png|webp|heic|heif)", route):
+            return str(UPLOADS / route.rsplit("/", 1)[-1])
+        return super().translate_path(path)
+
+    def do_HEAD(self):
+        route = urlsplit(self.path).path
+        allowed = {"/", "/index.html", "/styles.css", "/app.js", "/admin", "/admin/", "/admin.html", "/admin.css", "/admin.js", "/admin-tools.js"}
+        if route in ("/admin", "/admin/"):
+            self.path = "/admin.html"
+        elif route not in allowed and not re.fullmatch(r"/uploads/[a-f0-9]{32}\.(?:jpg|png|webp|heic|heif)", route):
+            return self.send_error(404)
+        return super().do_HEAD()
 
     def send_json(self, status, value):
         body = json.dumps(value, ensure_ascii=False).encode("utf-8")
@@ -227,7 +279,7 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
         listing["status"] = row["status"]
         listing["createdAt"] = row["created_at"]
         listing["source"] = "seller"
-        return listing
+        return apply_merchandising(listing, merchandising_map())
 
     @staticmethod
     def demo_inventory():
@@ -236,7 +288,7 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
 
     @staticmethod
     def admin_demo_listing(item, status):
-        return {**item, "sellerPhone": "", "status": status, "createdAt": "Demo sample", "source": "demo"}
+        return apply_merchandising({**item, "sellerPhone": "", "status": status, "createdAt": "Demo sample", "source": "demo"}, merchandising_map())
 
     def remove_listing_photos(self, photos):
         upload_root = UPLOADS.resolve()
@@ -275,6 +327,13 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
         if path in ("/admin", "/admin/"):
             self.path = "/admin.html"
             return super().do_GET()
+        if path == "/api/admin/transactions":
+            if not self.require_admin():
+                return
+            with connect_db() as db:
+                payments = [dict(row) for row in db.execute("SELECT reference, email, seller_type, plan, amount_kes, status, created_at, verified_at, consumed_at FROM listing_payments ORDER BY created_at DESC LIMIT 500")]
+                activity = [dict(row) for row in db.execute("SELECT * FROM listing_activity ORDER BY id DESC LIMIT 500")]
+            return self.send_json(200, {"payments": payments, "activity": activity})
         if path == "/api/admin/listings":
             if not self.require_admin():
                 return
@@ -288,11 +347,16 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
             with connect_db() as db:
                 controls = {row["id"]: row["status"] for row in db.execute("SELECT id, status FROM demo_listing_controls")}
             visible = [item for item in self.demo_inventory() if controls.get(item["id"], "active") == "active"]
-            return self.send_json(200, visible)
+            merch = merchandising_map()
+            return self.send_json(200, [apply_merchandising(item, merch, public=True) for item in visible])
         if path == "/api/listings":
             with connect_db() as db:
                 rows = db.execute("SELECT * FROM listings WHERE status = 'active' ORDER BY created_at DESC").fetchall()
-            return self.send_json(200, [listing_from_row(row) for row in rows])
+            merch = merchandising_map()
+            return self.send_json(200, [apply_merchandising(listing_from_row(row), merch, public=True) for row in rows])
+        static_paths = {"/", "/index.html", "/styles.css", "/app.js", "/admin.html", "/admin.css", "/admin.js", "/admin-tools.js"}
+        if path not in static_paths and not re.fullmatch(r"/uploads/[a-f0-9]{32}\.(?:jpg|png|webp|heic|heif)", path):
+            return self.send_error(404)
         return super().do_GET()
 
     def do_DELETE(self):
@@ -309,6 +373,7 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                     return self.send_json(404, {"error": "Listing not found."})
                 photos = json.loads(row["photos"])
                 db.execute("DELETE FROM listings WHERE id = ?", (listing_id,))
+                db.execute("DELETE FROM listing_merchandising WHERE id = ?", (listing_id,))
             self.remove_listing_photos(photos)
             return self.send_json(200, {"deleted": True, "id": listing_id})
         if len(path_parts) != 3 or path_parts[:2] != ["api", "listings"]:
@@ -327,6 +392,7 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                 return self.send_json(403, {"error": "This device is not authorized to delete this listing."})
             photos = json.loads(row["photos"])
             db.execute("DELETE FROM listings WHERE id = ?", (listing_id,))
+            db.execute("DELETE FROM listing_merchandising WHERE id = ?", (listing_id,))
         self.remove_listing_photos(photos)
         return self.send_json(200, {"deleted": True, "id": listing_id})
 
@@ -343,21 +409,65 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
         except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
             return self.send_json(400, {"error": "Send a valid listing status."})
-        status = payload.get("status") if isinstance(payload, dict) else None
-        if status not in ("active", "hidden"):
+        if not isinstance(payload, dict) or not any(key in payload for key in ("status", "availability", "promotion")):
+            return self.send_json(400, {"error": "Provide a visibility, availability or offer setting."})
+        status = payload.get("status")
+        if status is not None and status not in ("active", "hidden"):
             return self.send_json(400, {"error": "Status must be active or hidden."})
+        availability = payload.get("availability")
+        promotion = payload.get("promotion")
+        if availability is not None and availability not in ("available", "pending", "sold", "out_of_stock"):
+            return self.send_json(400, {"error": "Invalid availability."})
+        if promotion is not None and promotion not in ("none", "on_offer", "discounted", "holiday"):
+            return self.send_json(400, {"error": "Invalid offer type."})
+        offer_price = payload.get("offerPrice")
+        offer_end = payload.get("offerEnd") or None
+        if offer_price is not None and (type(offer_price) is not int or offer_price < 1):
+            return self.send_json(400, {"error": "Offer price must be a positive whole amount in KES."})
+        if offer_end:
+            try:
+                if datetime.strptime(offer_end, "%Y-%m-%d").date().isoformat() != offer_end:
+                    raise ValueError
+            except (ValueError, TypeError):
+                return self.send_json(400, {"error": "Enter a valid offer end date."})
         listing_id = path_parts[3]
         demo_item = next((item for item in self.demo_inventory() if item["id"] == listing_id), None)
-        if demo_item:
-            with connect_db() as db:
-                db.execute("INSERT INTO demo_listing_controls (id, status) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET status = excluded.status", (listing_id, status))
-            return self.send_json(200, self.admin_demo_listing(demo_item, status))
         with connect_db() as db:
-            cursor = db.execute("UPDATE listings SET status = ? WHERE id = ?", (status, listing_id))
-            if cursor.rowcount == 0:
+            row = db.execute("SELECT * FROM listings WHERE id = ?", (listing_id,)).fetchone() if not demo_item else None
+            if not demo_item and row is None:
                 return self.send_json(404, {"error": "Listing not found."})
-            row = db.execute("SELECT * FROM listings WHERE id = ?", (listing_id,)).fetchone()
-        return self.send_json(200, self.admin_listing_from_row(row))
+            price = demo_item["price"] if demo_item else row["price"]
+            name = f'{demo_item["make"]} {demo_item["model"]}' if demo_item else f'{row["make"]} {row["model"]}'
+            current = db.execute("SELECT * FROM listing_merchandising WHERE id = ?", (listing_id,)).fetchone()
+            previous = dict(current) if current else {"availability": "available", "promotion": "none", "offer_price": None, "offer_end": None}
+            new_availability = availability or previous["availability"]
+            new_promotion = promotion or previous["promotion"]
+            new_price = offer_price if promotion is not None else previous["offer_price"]
+            new_end = offer_end if promotion is not None else previous["offer_end"]
+            if new_promotion == "none":
+                new_price, new_end = None, None
+            if new_promotion == "discounted" and new_price is None:
+                return self.send_json(400, {"error": "Enter a discounted price below the asking price."})
+            if new_price is not None and new_price >= price:
+                return self.send_json(400, {"error": "Offer price must be below the asking price."})
+            if status is not None:
+                if demo_item:
+                    db.execute("INSERT INTO demo_listing_controls (id, status) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET status = excluded.status", (listing_id, status))
+                else:
+                    db.execute("UPDATE listings SET status = ? WHERE id = ?", (status, listing_id))
+            if availability is not None or promotion is not None:
+                db.execute("INSERT INTO listing_merchandising (id, availability, promotion, offer_price, offer_end) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET availability=excluded.availability, promotion=excluded.promotion, offer_price=excluded.offer_price, offer_end=excluded.offer_end",
+                           (listing_id, new_availability, new_promotion, new_price, new_end))
+                if (new_availability, new_promotion, new_price, new_end) != (previous["availability"], previous["promotion"], previous["offer_price"], previous["offer_end"]):
+                    details = json.dumps({"from": previous["availability"], "availability": new_availability, "promotion": new_promotion, "offer_price": new_price, "offer_end": new_end})
+                    db.execute("INSERT INTO listing_activity (listing_id, listing_name, action, details, created_at) VALUES (?, ?, ?, ?, ?)",
+                               (listing_id, name, "availability" if new_availability != previous["availability"] else "offer", details, datetime.now(timezone.utc).isoformat()))
+            if demo_item:
+                control = db.execute("SELECT status FROM demo_listing_controls WHERE id = ?", (listing_id,)).fetchone()
+                final_status = control["status"] if control else "active"
+            else:
+                row = db.execute("SELECT * FROM listings WHERE id = ?", (listing_id,)).fetchone()
+        return self.send_json(200, self.admin_demo_listing(demo_item, final_status) if demo_item else self.admin_listing_from_row(row))
 
     def do_POST(self):
         path = urlsplit(self.path).path
