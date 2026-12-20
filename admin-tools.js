@@ -2,6 +2,12 @@ const availabilityLabels={available:'Available',pending:'Pending transaction',so
 const promotionLabels={none:'No offer',on_offer:'On offer',discounted:'Discounted',holiday:'Holiday offer'};
 const editor=$('#listing-editor');
 let editingId=null;
+function adminPhoneLink(value){
+  if(!value)return '<small>Contact not provided</small>';
+  const dial=String(value).trim().replace(/[\s()\-]/g,'');
+  if(!/^\+?\d{7,15}$/.test(dial))return `<small>Contact · ${escapeHtml(value)}</small>`;
+  return `<small>Contact · <a href="tel:${escapeHtml(dial)}">${escapeHtml(value)}</a></small>`;
+}
 function formatTimestamp(value){
   if(!value)return '—';
   const date=new Date(value);

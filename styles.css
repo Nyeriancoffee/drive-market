@@ -23,3 +23,5 @@
 .delete-listing-button{position:absolute;z-index:3;top:47px;right:13px;width:27px;height:27px;padding:0;display:grid;place-items:center;border:1px solid #fff;border-radius:50%;background:#c9362b;color:#fff;box-shadow:0 2px 6px #18221d55}.delete-listing-button svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.delete-listing-button:hover{background:#a7231b;transform:scale(1.06)}.delete-listing-button:focus-visible{outline:2px solid #17231d;outline-offset:2px}
 
 .market-label{display:inline-block;margin:3px 5px 5px 0;padding:4px 8px;border-radius:14px;background:#e5efcf;color:#365529;font-size:11px;font-weight:700}.original-price{margin-left:8px;color:#748075;font-size:.75em;font-weight:500}
+
+.seller-contact{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0;color:#53665b;font-size:12px}.seller-contact a{color:#244c32;font-weight:700;text-decoration:underline;text-underline-offset:3px}.seller-contact span{font-weight:500}
