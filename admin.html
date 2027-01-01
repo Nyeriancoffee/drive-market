@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="admin.css?v=20261220-contact5">
-  <script src="admin.js?v=20261220-contact5" defer></script>
+  <script src="admin.js?v=20270101-accounts" defer></script>
   <script src="admin-tools.js?v=20261220-contact5" defer></script>
 </head>
 <body>
@@ -54,6 +54,11 @@
         <div class="empty-state hidden" id="empty-state"><div class="empty-mark">⌕</div><h3>No listings found</h3><p>Try clearing the search or status filter.</p></div>
       </div>
       <aside class="demo-note"><strong>Sample and seller listings</strong><span>Demo samples can be hidden or restored. Seller submissions can be hidden, restored, or permanently deleted with their uploaded photos.</span></aside>
+      <section class="inventory-panel transaction-panel">
+        <div class="toolbar"><div><h2>Customer accounts</h2><p id="customer-admin-summary">Registered account categories and listings.</p></div><button class="secondary-button" id="refresh-customers" type="button">↻ Refresh accounts</button></div>
+        <div class="table-scroll"><table><thead><tr><th>Name / business</th><th>Email</th><th>Category</th><th>Listings</th><th>Joined</th></tr></thead><tbody id="customer-rows"></tbody></table></div>
+        <p class="dashboard-message" id="customer-admin-message" role="status"></p>
+      </section>
       <section class="inventory-panel transaction-panel">
         <div class="toolbar"><div><h2>Transaction log</h2><p>Listing fee payments and inventory status changes, most recent 500 of each.</p></div><button class="secondary-button" id="refresh-transactions" type="button">↻ Refresh log</button></div>
         <h3 class="log-heading">Listing fee payments</h3>

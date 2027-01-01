@@ -5,11 +5,13 @@ A marketplace preview for cars and spare parts, starting in Kenya.
 
  Features
 - Browse cars and parts, with search, location and budget filters, and price sorting
-- Save favourites in the browser
+- Create an account as a buyer, private owner, broker/agent, dealership, organization/fleet, or parts seller
+- Sign in and manage listings published from your customer account across devices
+- Save favourites in the browser (not yet synchronized across devices)
 - List a car or part with 1–4 photos (JPG, PNG, WebP, HEIC/HEIF, 10 MB each)
 - Delete your own listing from the device that created it
 - Car listing fees through Paystack (M-Pesa prompt or hosted checkout)
-- Admin dashboard at `/admin`: hide, restore or delete listings, set availability and offers, view payment and activity logs
+- Admin dashboard at `/admin`: view customer account categories and linked listing counts; hide, restore or delete listings, set availability and offers, view payment and activity logs
 
 
 Tech
@@ -30,6 +32,26 @@ Requires Python 3 (tested on 3.12).
 
 The server reads real environment variables; it does not load a `.env` file. Never commit secrets.
 
+## Customer accounts
+Run `python server.py`, then open http://127.0.0.1:8010 and choose **Sign in → Create an account**.
+Customer passwords are hashed using PBKDF2-HMAC-SHA256 with individual salts; server-side sessions
+expire after seven days and use HttpOnly, SameSite cookies (Secure outside localhost).
+The SQLite migration creates account and session tables and adds a nullable owner ID to listings;
+existing listings and guest/device-owner-key publishing remain supported. Signed-in seller accounts
+must publish using their selected category and account email; buyers cannot publish while signed in.
+Customer categories are self-declared, not verified business identities. Accounts do not grant admin access.
+
+Email verification, password recovery, business verification, synchronized favourites, mandatory
+seller registration, and production-grade abuse prevention are not implemented yet.
+Before inviting real customers, deploy behind HTTPS with persistent database/upload storage,
+backups, monitoring and an appropriate production server. The current free Render filesystem
+can lose customer accounts and sessions as well as listings.
+
+Run the local API integration tests without contacting payment providers:
+```sh
+python -m unittest discover -s tests -v
+```
+
 ## Listing fees
 | Plan | Fee |
 |---|---|
@@ -46,8 +68,9 @@ Parts listings are currently free. Listing periods and stock limits are not yet 
 ## Project layout
 | Path | Contents |
 |---|---|
-| `server.py` | API, static files, payments, database |
-| `index.html`, `app.js`, `styles.css` | Public site |
+| `server.py`, `accounts.py` | API, static files, payments, database, customer authentication |
+| `index.html`, `app.js`, `accounts.js`, `styles.css` | Public site |
+| `tests/test_accounts.py` | Local HTTP account integration tests |
 | `admin*.html/js/css` | Admin dashboard |
 | `demo-listings.json` | Sample inventory |
 | `docs/` | Product, billing, research and admin notes |

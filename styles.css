@@ -25,3 +25,14 @@
 .market-label{display:inline-block;margin:3px 5px 5px 0;padding:4px 8px;border-radius:14px;background:#e5efcf;color:#365529;font-size:11px;font-weight:700}.original-price{margin-left:8px;color:#748075;font-size:.75em;font-weight:500}
 
 .seller-contact{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0;color:#53665b;font-size:12px}.seller-contact a{color:#244c32;font-weight:700;text-decoration:underline;text-underline-offset:3px}.seller-contact span{font-weight:500}
+
+.account-link{white-space:nowrap;color:var(--forest);font-weight:700;padding:8px 0}
+.account-profile{display:flex;flex-direction:column;gap:4px;padding:18px;background:#eef2e7;border-radius:8px;margin:16px 0;color:var(--forest)}
+.account-profile strong{font-size:18px}.account-profile span{font-size:13px;overflow-wrap:anywhere}
+.account-actions{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0 24px}
+.account-subtitle{font-size:16px;margin:10px 0}
+.account-listings{display:grid;gap:8px;color:var(--muted);font-size:13px}
+.account-listing{display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid var(--line);border-radius:6px;padding:12px}
+.account-listing div{display:grid;gap:4px;min-width:0;overflow-wrap:anywhere}.account-listing strong{color:var(--ink)}
+.account-message{color:#86432f;font-size:13px;margin:0}
+@media(max-width:640px){.nav-actions{gap:7px}.account-link{font-size:10px}.nav-actions .saved-link{padding:0}.nav-actions #open-sell{gap:4px}.nav-wrap{width:calc(100% - 24px)}}

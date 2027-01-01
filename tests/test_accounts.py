@@ -1,0 +1,125 @@
+"""HTTP integration tests; no real payments, credentials or production data."""
+import base64
+import http.client
+import json
+import os
+import sqlite3
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import server
+
+
+class AccountTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        self.patch = patch.multiple(server, DATA_DIR=root, UPLOADS=root / "uploads", DATABASE=root / "marketplace.sqlite3")
+        self.patch.start()
+        self.env = patch.dict(os.environ, {"ADMIN_USERNAME": "test-admin", "ADMIN_PASSWORD": "test-only-password-1234", "RENDER": ""})
+        self.env.start()
+        server.initialize()
+        server.initialize()  # idempotent migration
+        self.http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.MarketplaceHandler)
+        self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.http.shutdown()
+        self.http.server_close()
+        self.thread.join()
+        self.env.stop()
+        self.patch.stop()
+        self.temp.cleanup()
+
+    def request(self, method, path, body=None, cookie=None, headers=None):
+        headers = dict(headers or {})
+        if cookie:
+            headers["Cookie"] = cookie
+        if isinstance(body, dict):
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(body)
+        conn = http.client.HTTPConnection("127.0.0.1", self.http.server_port, timeout=10)
+        try:
+            conn.request(method, path, body, headers)
+            response = conn.getresponse()
+            raw = response.read()
+            return response.status, json.loads(raw), response.getheader("Set-Cookie")
+        finally:
+            conn.close()
+
+    def register(self, email, category="Dealership"):
+        status, data, cookie = self.request("POST", "/api/account/register", {
+            "email": email, "password": "test-only-customer-password", "name": "Demo Customer",
+            "category": category, "organization": "Demo Business"
+        })
+        self.assertEqual(status, 201, data)
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=Strict", cookie)
+        self.assertNotIn("password_hash", data)
+        return data, cookie.split(";")[0]
+
+    def upload(self, cookie, email, category, account_required=True):
+        fields = {"kind": "parts", "year": "2020", "make": "Toyota", "model": "Harrier",
+                  "price": "5000", "location": "Nairobi", "condition": "New", "description": "Test part",
+                  "seller_type": category, "seller_name": "Demo", "seller_phone": "0712345678",
+                  "seller_email": email, "owner_token": "x"*40}
+        if account_required:
+            fields["account_required"] = "true"
+        boundary = "test-boundary"
+        parts = []
+        for name, value in fields.items():
+            parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
+        # A minimal signature-valid test-only PNG; never public.
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="images"; filename="test.png"\r\nContent-Type: image/png\r\n\r\n'.encode()
+                     + b"\x89PNG\r\n\x1a\n" + b"test\r\n")
+        parts.append(f'--{boundary}--\r\n'.encode())
+        return self.request("POST", "/api/listings", b"".join(parts), cookie, {"Content-Type": f"multipart/form-data; boundary={boundary}"})
+
+    def test_account_lifecycle_and_isolation(self):
+        dealer, first = self.register("dealer@example.test")
+        _, second = self.register("other@example.test", "Parts seller")
+        _, buyer = self.register("buyer@example.test", "Buyer")
+        self.assertEqual(self.request("GET", "/api/account/me")[0], 401)
+        self.assertEqual(self.request("GET", "/api/account/me", cookie=first)[1]["category"], "Dealership")
+        self.assertEqual(self.request("POST", "/api/account/register", {"name":"Fake admin","category":"Administrator","email":"admin@example.test","password":"test-only-customer-password"})[0], 400)
+        self.assertEqual(self.upload(first, dealer["email"], "Broker / agent")[0], 403)
+        self.assertEqual(self.upload(buyer, "buyer@example.test", "Dealership")[0], 403)
+        self.assertEqual(self.upload(None, dealer["email"], "Dealership")[0], 401)
+        status, item, _ = self.upload(first, dealer["email"], "Dealership")
+        self.assertEqual(status, 201, item)
+        path = "/api/listings/" + item["id"]
+        self.assertEqual(len(self.request("GET", "/api/account/listings", cookie=first)[1]), 1)
+        self.assertEqual(self.request("GET", "/api/account/listings", cookie=second)[1], [])
+        self.assertEqual(self.request("DELETE", path, cookie=second)[0], 403)
+        self.assertEqual(self.request("DELETE", path, headers={"X-Listing-Owner-Token": "x"*40})[0], 403)
+        self.assertEqual(self.request("GET", "/api/admin/customers", cookie=first)[0], 401)
+        basic = base64.b64encode(b"test-admin:test-only-password-1234").decode()
+        status, customers, _ = self.request("GET", "/api/admin/customers", headers={"Authorization": "Basic " + basic})
+        self.assertEqual(status, 200)
+        self.assertEqual(len(customers), 3)
+        self.assertFalse(any("password_hash" in row for row in customers))
+        self.assertEqual(self.request("POST", "/api/account/logout", {}, first, {"Origin": "https://unrelated.test"})[0], 403)
+        self.assertEqual(self.request("POST", "/api/account/logout", {}, first)[0], 200)
+        self.assertEqual(self.request("GET", "/api/account/me", cookie=first)[0], 401)
+        self.assertEqual(self.request("POST", "/api/account/login", {"email":dealer["email"],"password":"wrong"})[0], 401)
+        status, _, new_cookie = self.request("POST", "/api/account/login", {"email":dealer["email"],"password":"test-only-customer-password"})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.request("DELETE", path, cookie=new_cookie.split(";")[0])[0], 200)
+        with sqlite3.connect(server.DATABASE) as db:
+            stored = db.execute("SELECT password_hash FROM customers WHERE id=?", (dealer["id"],)).fetchone()[0]
+            self.assertNotIn("test-only-customer-password", stored)
+            self.assertEqual(len(stored.split(":")), 2)
+
+    def test_legacy_guest_listing(self):
+        status, item, _ = self.upload(None, "guest@example.test", "Private owner", False)
+        self.assertEqual(status, 201, item)
+        path = "/api/listings/" + item["id"]
+        self.assertEqual(self.request("DELETE", path, headers={"X-Listing-Owner-Token":"x"*40})[0], 200)
+
+
+if __name__ == "__main__":
+    unittest.main()

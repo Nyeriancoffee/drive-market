@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import accounts
 import hashlib
 import hmac
 import base64
@@ -104,6 +105,7 @@ def initialize():
             verified_at TEXT,
             consumed_at TEXT
         )""")
+        accounts.initialize(db)
 
 
 def image_signature_ok(content_type: str, content: bytes) -> bool:
@@ -189,19 +191,21 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
 
     def do_HEAD(self):
         route = urlsplit(self.path).path
-        allowed = {"/", "/index.html", "/styles.css", "/app.js", "/admin", "/admin/", "/admin.html", "/admin.css", "/admin.js", "/admin-tools.js"}
+        allowed = {"/", "/index.html", "/styles.css", "/app.js", "/admin", "/admin/", "/admin.html", "/admin.css", "/admin.js", "/admin-tools.js", "/accounts.js"}
         if route in ("/admin", "/admin/"):
             self.path = "/admin.html"
         elif route not in allowed and not re.fullmatch(r"/uploads/[a-f0-9]{32}\.(?:jpg|png|webp|heic|heif)", route):
             return self.send_error(404)
         return super().do_HEAD()
 
-    def send_json(self, status, value):
+    def send_json(self, status, value, extra_headers=None):
         body = json.dumps(value, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for name, header in (extra_headers or {}).items():
+            self.send_header(name, header)
         self.end_headers()
         self.wfile.write(body)
 
@@ -303,6 +307,23 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
+        if path in ("/api/account/me", "/api/account/listings"):
+            customer = accounts.current_customer(self, connect_db)
+            if customer is None:
+                return self.send_json(401, {"error": "Sign in to your customer account."})
+            if path.endswith("/me"):
+                return self.send_json(200, accounts.public_customer(customer))
+            with connect_db() as db:
+                rows = db.execute("SELECT * FROM listings WHERE customer_id=? ORDER BY created_at DESC", (customer["id"],)).fetchall()
+            return self.send_json(200, [{**listing_from_row(row), "status": row["status"]} for row in rows])
+        if path == "/api/admin/customers":
+            if not self.require_admin():
+                return
+            with connect_db() as db:
+                rows = db.execute("""SELECT c.id,c.name,c.email,c.category,c.organization,c.created_at,
+                    (SELECT COUNT(*) FROM listings l WHERE l.customer_id=c.id) AS listing_count
+                    FROM customers c ORDER BY c.created_at DESC""").fetchall()
+            return self.send_json(200, [dict(row) for row in rows])
         if path == "/api/listing-payments/verify":
             reference = parse_qs(urlsplit(self.path).query).get("reference", [""])[0]
             if not reference or len(reference) > 80:
@@ -358,7 +379,7 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                 rows = db.execute("SELECT * FROM listings WHERE status = 'active' ORDER BY created_at DESC").fetchall()
             merch = merchandising_map()
             return self.send_json(200, [apply_merchandising(listing_from_row(row), merch, public=True) for row in rows])
-        static_paths = {"/", "/index.html", "/styles.css", "/app.js", "/admin.html", "/admin.css", "/admin.js", "/admin-tools.js"}
+        static_paths = {"/", "/index.html", "/styles.css", "/app.js", "/admin.html", "/admin.css", "/admin.js", "/admin-tools.js", "/accounts.js"}
         if path not in static_paths and not re.fullmatch(r"/uploads/[a-f0-9]{32}\.(?:jpg|png|webp|heic|heif)", path):
             return self.send_error(404)
         return super().do_GET()
@@ -384,15 +405,17 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
             return self.send_json(404, {"error": "Listing not found."})
         listing_id = path_parts[2]
         owner_token = self.headers.get("X-Listing-Owner-Token", "")
-        if not owner_token:
-            return self.send_json(401, {"error": "This device does not have the listing owner key."})
+        customer = accounts.current_customer(self, connect_db)
         token_hash = hashlib.sha256(owner_token.encode("utf-8")).hexdigest()
         with connect_db() as db:
-            row = db.execute("SELECT photos, owner_token_hash FROM listings WHERE id = ?", (listing_id,)).fetchone()
+            row = db.execute("SELECT photos, owner_token_hash, customer_id FROM listings WHERE id = ?", (listing_id,)).fetchone()
             if row is None:
                 return self.send_json(404, {"error": "Listing not found."})
             stored_hash = row["owner_token_hash"]
-            if not stored_hash or not hmac.compare_digest(stored_hash, token_hash):
+            if row["customer_id"]:
+                if not customer or customer["id"] != row["customer_id"] or not accounts.same_origin(self):
+                    return self.send_json(403, {"error": "Sign in as the listing owner to delete it."})
+            elif not owner_token or not stored_hash or not hmac.compare_digest(stored_hash, token_hash):
                 return self.send_json(403, {"error": "This device is not authorized to delete this listing."})
             photos = json.loads(row["photos"])
             db.execute("DELETE FROM listings WHERE id = ?", (listing_id,))
@@ -475,14 +498,23 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         path = urlsplit(self.path).path
+        if path.startswith("/api/account/"):
+            return accounts.handle_post(self, path, connect_db)
+        customer = accounts.current_customer(self, connect_db)
+        if customer and not accounts.same_origin(self):
+            return self.send_json(403, {"error": "Cross-origin requests are not allowed."})
         if path == "/api/listing-payments/initialize":
             payload = self.read_json_body()
             if payload is None:
                 return self.send_json(400, {"error": "Send valid payment details."})
+            if payload.get("account_required") and not customer:
+                return self.send_json(401, {"error": "Sign in again before starting payment."})
             email = str(payload.get("email", "")).strip().lower()
             if len(email) > 254 or "@" not in email or "." not in email.rsplit("@", 1)[-1]:
                 return self.send_json(400, {"error": "Enter a valid email address for your payment receipt."})
             seller_type = str(payload.get("seller_type", ""))
+            if customer and (customer["category"] == "Buyer" or customer["category"] != seller_type or customer["email"] != email):
+                return self.send_json(403, {"error": "Payment details must match your seller account category and email."})
             plan = str(payload.get("plan", ""))
             payment_method = str(payload.get("payment_method", ""))
             try:
@@ -589,7 +621,15 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
             return self.send_json(400, {"error": "Missing required fields: " + ", ".join(missing)})
         if fields["kind"] not in ("cars", "parts"):
             return self.send_json(400, {"error": "Choose a car or spare-part listing."})
+        if fields.get("account_required") == "true" and not customer:
+            return self.send_json(401, {"error": "Sign in again before publishing."})
+        if fields["seller_type"] not in (*accounts.ROLES[1:], "Organization"):
+            return self.send_json(400, {"error": "Choose a valid seller category."})
+        if customer and (customer["category"] == "Buyer" or customer["category"] != fields["seller_type"]):
+            return self.send_json(403, {"error": "Your account category does not permit this listing."})
         seller_email = fields.get("seller_email", "").strip().lower()
+        if customer and customer["email"] != seller_email:
+            return self.send_json(403, {"error": "Use the email associated with your account."})
         if seller_email and (len(seller_email) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", seller_email)):
             return self.send_json(400, {"error": "Enter a valid seller contact email."})
         payment_reference = fields.get("payment_reference", "")
@@ -597,10 +637,10 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
             if not payment_reference:
                 return self.send_json(402, {"error": "Pay the vehicle listing fee and verify payment before submitting photos."})
             with connect_db() as db:
-                payment = db.execute("SELECT seller_type, status FROM listing_payments WHERE reference = ?", (payment_reference,)).fetchone()
+                payment = db.execute("SELECT seller_type, status, email FROM listing_payments WHERE reference = ?", (payment_reference,)).fetchone()
             if payment is None or payment["status"] != "paid":
                 return self.send_json(402, {"error": "The listing fee has not been verified. Complete checkout before submitting photos."})
-            if payment["seller_type"] != fields["seller_type"]:
+            if payment["seller_type"] != fields["seller_type"] or (customer and payment["email"] != customer["email"]):
                 return self.send_json(403, {"error": "The verified payment plan does not match this seller type."})
         owner_token = fields.get("owner_token", "")
         if owner_token and len(owner_token) < 32:
@@ -647,19 +687,19 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                 db.execute("""INSERT INTO listings (
                     id, kind, year, make, model, trim, body, price, location, mileage,
                     fuel, transmission, seller_type, seller_name, seller_phone,
-                    broker_public, condition, description, photos, created_at, owner_token_hash, seller_email
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    broker_public, condition, description, photos, created_at, owner_token_hash, seller_email, customer_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (listing_id, kind, fields["year"], fields["make"], fields["model"], trim,
                      body, price, fields["location"], mileage, fuel, transmission, role,
                      fields["seller_name"], fields["seller_phone"],
                      1 if fields.get("broker_public", "true").lower() == "true" else 0,
-                     fields["condition"], fields["description"], json.dumps(stored_names), now, owner_token_hash, seller_email))
+                     fields["condition"], fields["description"], json.dumps(stored_names), now, None if customer else owner_token_hash, seller_email, customer["id"] if customer else None))
                 row = db.execute("SELECT * FROM listings WHERE id = ?", (listing_id,)).fetchone()
             return self.send_json(201, listing_from_row(row))
         except Exception as error:
             logging.exception("Could not save marketplace listing %s", listing_id)
             for name in stored_names:
-                (ROOT / name.lstrip("/")).unlink(missing_ok=True)
+                (UPLOADS / Path(name).name).unlink(missing_ok=True)
             return self.send_json(500, {"error": "Could not save the listing: " + str(error)})
     def log_message(self, format, *args):
         print(f"[{self.log_date_time_string()}] {self.address_string()} {format % args}")
