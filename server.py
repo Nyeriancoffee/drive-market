@@ -259,7 +259,8 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
         request = urllib.request.Request(
             "https://api.paystack.co" + endpoint,
             data=data,
-            headers={"Authorization": "Bearer " + secret, "Content-Type": "application/json"},
+            headers={"Authorization": "Bearer " + secret, "Content-Type": "application/json",
+                     "Accept": "application/json", "User-Agent": "DriveMarket/1.0 (+https://drive-market-e-africa.onrender.com/)"},
             method="POST" if data is not None else "GET",
         )
         try:
@@ -267,8 +268,21 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
             logging.warning("Paystack returned HTTP %s for %s", error.code, endpoint)
-            print(f"Paystack {endpoint.split('/')[1]} HTTP {error.code}", flush=True)
-            error.close()
+            kind = "non-JSON"
+            with error:
+                try:
+                    info = json.loads(error.read(8192))
+                    kind = "JSON"
+                    if isinstance(info, dict):
+                        message = str(info.get("message", "")).lower()
+                        for label in ("invalid key", "invalid secret", "ip address", "whitelist",
+                                      "not allowed", "permission", "transaction not found", "disabled"):
+                            if label in message:
+                                kind += " " + label
+                                break
+                except (ValueError, OSError):
+                    pass
+            print(f"Paystack {endpoint.split('/')[1]} HTTP {error.code} {kind}", flush=True)
             if error.code in (401, 403):
                 raise PaymentRejected("Paystack denied access. Contact support to check the merchant configuration.") from error
             if endpoint == "/charge" and error.code in (400, 422):
