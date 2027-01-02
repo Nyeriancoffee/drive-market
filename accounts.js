@@ -15,7 +15,8 @@ async function customerApi(path, options = {}) {
 
 function setCustomer(account) {
   customerAccount = account;
-  document.querySelector("#open-account").textContent = account ? "My account" : "Sign in / Sign up";
+  document.querySelector("#open-account").textContent = account ? "My account" : "Sign in";
+  document.querySelector("#open-signup").hidden = Boolean(account);
 }
 
 async function refreshCustomer() {
@@ -145,8 +146,15 @@ async function customerDashboard() {
   } catch (error) { panel.textContent = error.message; if (error.status === 401) { setCustomer(null); customerForm(); } }
 }
 
-document.querySelector("#open-account").addEventListener("click", async () => {
-  await refreshCustomer();
+document.querySelector("#open-account").addEventListener("click", () => {
   if (customerAccount) customerDashboard(); else customerForm();
 });
+document.querySelector("#open-signup").addEventListener("click", event => {
+  customerForm(true);
+  event.preventDefault();
+});
+if (location.pathname === "/signup") {
+  customerForm(true);
+  history.replaceState(null, "", "/");
+}
 refreshCustomer();

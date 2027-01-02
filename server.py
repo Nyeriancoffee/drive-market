@@ -189,7 +189,14 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
             return str(UPLOADS / route.rsplit("/", 1)[-1])
         return super().translate_path(path)
 
+    def end_headers(self):
+        if urlsplit(self.path).path in ("/", "/index.html", "/app.js", "/accounts.js", "/styles.css"):
+            self.send_header("Cache-Control", "no-cache, must-revalidate")
+        super().end_headers()
+
     def do_HEAD(self):
+        if urlsplit(self.path).path == "/signup":
+            self.path = "/index.html"
         route = urlsplit(self.path).path
         allowed = {"/", "/index.html", "/styles.css", "/app.js", "/admin", "/admin/", "/admin.html", "/admin.css", "/admin.js", "/admin-tools.js", "/accounts.js"}
         if route in ("/admin", "/admin/"):
@@ -306,6 +313,8 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                 image_path.unlink(missing_ok=True)
 
     def do_GET(self):
+        if urlsplit(self.path).path == "/signup":
+            self.path = "/index.html"
         if self.path == "/api/account/options":
             return self.send_json(200, {"mail": bool(os.getenv("RESEND_API_KEY") and os.getenv("MAIL_FROM"))})
         path = urlsplit(self.path).path
