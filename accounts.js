@@ -15,8 +15,7 @@ async function customerApi(path, options = {}) {
 
 function setCustomer(account) {
   customerAccount = account;
-  document.querySelector("#open-account").textContent = account ? "My account" : "Sign in";
-  document.querySelector("#open-signup").hidden = Boolean(account);
+  document.querySelector("#open-account").textContent = account ? "My account" : "Sign in / Sign up";
 }
 
 async function refreshCustomer() {
@@ -25,7 +24,11 @@ async function refreshCustomer() {
 }
 
 function customerForm(register = false, reset = false) {
-  openDialog(`<h2 class="dialog-title" id="dialog-title">${reset ? "Reset your password" : register ? "Create your account" : "Welcome back"}</h2>
+  openDialog(`${reset ? "" : `<div class="account-switch" role="group" aria-label="Account access">
+    <button type="button" aria-pressed="${!register}" id="account-login">Sign in</button>
+    <button type="button" aria-pressed="${register}" id="account-register">Sign up</button>
+  </div>`}
+    <h2 class="dialog-title" id="dialog-title">${reset ? "Reset your password" : register ? "Create your account" : "Welcome back"}</h2>
     <p class="dialog-lede">${reset ? "Use your private recovery code and choose a new password." : register ? "Choose the category that describes how you use Drive Market." : "Sign in to manage your Drive Market account."}</p>
     <form class="dialog-form" id="customer-form">
       ${register ? `<div class="form-field"><label for="customer-name">Full name</label><input id="customer-name" name="name" autocomplete="name" required minlength="2" maxlength="100"></div>
@@ -40,10 +43,19 @@ function customerForm(register = false, reset = false) {
         '<button type="button" class="back-link" id="forgot">Forgot password?</button>'}
       <p class="account-message" role="status"></p>
       <button class="button button-dark form-submit" type="submit">${reset ? "Reset password" : register ? "Create account" : "Sign in"}</button>
-      <button class="back-link" type="button" id="customer-toggle">${register || reset ? "Already have an account? Sign in" : "New to Drive Market? Create an account"}</button>
+      ${reset ? '<button class="back-link" type="button" id="customer-toggle">Back to sign in</button>' : ""}
     </form>`);
   const form = document.querySelector("#customer-form");
-  document.querySelector("#customer-toggle").onclick = () => customerForm(!register && !reset);
+  const switchMode = next => {
+    const email = form.elements.email.value;
+    customerForm(next);
+    document.querySelector("#customer-email").value = email;
+  };
+  if (reset) form.querySelector("#customer-toggle").onclick = () => switchMode(false);
+  else {
+    document.querySelector("#account-login").onclick = () => register && switchMode(false);
+    document.querySelector("#account-register").onclick = () => !register && switchMode(true);
+  }
   if (!register && !reset) form.querySelector("#forgot").onclick = () => customerForm(false,true);
   else {
     const send = form.querySelector("#request-code");
@@ -148,10 +160,6 @@ async function customerDashboard() {
 
 document.querySelector("#open-account").addEventListener("click", () => {
   if (customerAccount) customerDashboard(); else customerForm();
-});
-document.querySelector("#open-signup").addEventListener("click", event => {
-  customerForm(true);
-  event.preventDefault();
 });
 if (location.pathname === "/signup") {
   customerForm(true);
