@@ -206,9 +206,9 @@ def handle_post(handler, path, connect_db):
             with connect_db() as db:
                 if enabled and not valid_code(db,email,"register",code):
                     return handler.send_json(400, {"error":"Invalid or expired email code."})
-                db.execute("INSERT INTO recovery_keys VALUES (?,?)",(account_id,digest(recovery)))
                 db.execute("INSERT INTO customers(id,name,email,category,organization,password_hash) VALUES(?,?,?,?,?,?)",
                            (account_id, name, email, category, organization, hashed))
+                db.execute("INSERT INTO recovery_keys VALUES (?,?)",(account_id,digest(recovery)))
                 row = db.execute("SELECT * FROM customers WHERE id=?", (account_id,)).fetchone()
         except sqlite3.IntegrityError:
             return handler.send_json(409, {"error": "Unable to register this email. Try signing in."})
