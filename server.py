@@ -633,8 +633,11 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                 if not inserted:
                     return self.send_json(200, {"reference": reference, "amount_kes": amount_kes, "test_mode": secret.startswith("sk_test_"), "status": "pending"})
                 try:
+                    receipt = email
+                    if email.endswith("@example.test") and secret.startswith("sk_test_"):
+                        receipt = "qa-" + request_id + "@example.com"
                     result = self.paystack_request("/charge", {
-                        "email": email, "amount": amount_kes * 100, "currency": "KES", "reference": reference,
+                        "email": receipt, "amount": amount_kes * 100, "currency": "KES", "reference": reference,
                         "mobile_money": {"phone": "+254" + match.group(1), "provider": "mpesa"},
                         "metadata": {"purpose": "Drive Market vehicle listing fee", "plan": plan, "seller_type": seller_type},
                     })

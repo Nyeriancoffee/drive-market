@@ -176,6 +176,7 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(self.request("POST", path, body, cookie)[0], 409)
             provider.assert_called_once()
             self.assertEqual(provider.call_args.args[1]["mobile_money"]["phone"], "+254710000000")
+            self.assertTrue(provider.call_args.args[1]["email"].endswith("@example.com"))
             provider.side_effect = None
             body["request_id"] = "b"*32
             provider.return_value = {"status": True}
