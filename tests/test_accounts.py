@@ -20,7 +20,7 @@ class AccountTests(unittest.TestCase):
         root = Path(self.temp.name)
         self.patch = patch.multiple(server, DATA_DIR=root, UPLOADS=root / "uploads", DATABASE=root / "marketplace.sqlite3")
         self.patch.start()
-        self.env = patch.dict(os.environ, {"ADMIN_USERNAME": "test-admin", "ADMIN_PASSWORD": "test-only-password-1234", "RENDER": "", "RESEND_API_KEY": "", "MAIL_FROM": ""})
+        self.env = patch.dict(os.environ, {"ADMIN_USERNAME": "test-admin", "ADMIN_PASSWORD": "test-only-password-1234", "MARKETPLACE_BACKEND": "sqlite", "RENDER": "", "RESEND_API_KEY": "", "MAIL_FROM": ""})
         self.env.start()
         with patch.object(server.logging, 'basicConfig'):
             server.initialize()

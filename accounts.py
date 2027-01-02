@@ -106,8 +106,8 @@ def attempt_allowed(connect_db, email, peer):
         allowed = True
         for bucket, limit in (("email:" + digest(email), 10), ("peer:" + digest(peer), 100)):
             db.execute("""INSERT INTO customer_attempts VALUES (?,1,?)
-                          ON CONFLICT(bucket) DO UPDATE SET count=count+1""", (bucket, now + 900))
-            count = db.execute("SELECT count FROM customer_attempts WHERE bucket=?", (bucket,)).fetchone()[0]
+                          ON CONFLICT(bucket) DO UPDATE SET count=customer_attempts.count+1""", (bucket, now + 900))
+            count = db.execute("SELECT count FROM customer_attempts WHERE bucket=?", (bucket,)).fetchone()["count"]
             allowed = allowed and count <= limit
         return allowed
 
@@ -167,7 +167,7 @@ def handle_post(handler, path, connect_db):
             return handler.send_json(503, {"error": "Could not send email. Try again later."})
         with connect_db() as db:
             db.execute("DELETE FROM email_codes WHERE expires<=?", (time.time(),))
-            db.execute("INSERT OR REPLACE INTO email_codes VALUES(?,?,?,?)",
+            db.execute("INSERT INTO email_codes VALUES(?,?,?,?) ON CONFLICT(email) DO UPDATE SET purpose=excluded.purpose,digest=excluded.digest,expires=excluded.expires",
                        (email, purpose, digest(code), int(time.time())+600))
         return handler.send_json(200, {"sent": True})
     if path.endswith("/reset"):
@@ -184,7 +184,7 @@ def handle_post(handler, path, connect_db):
             row = db.execute("SELECT * FROM customers WHERE email=?", (email,)).fetchone()
             db.execute("DELETE FROM customer_sessions WHERE customer_id=?", (row["id"],))
             db.execute("DELETE FROM email_codes WHERE email=?", (email,))
-            db.execute("INSERT OR REPLACE INTO recovery_keys VALUES (?,?)", (row["id"],digest(recovery)))
+            db.execute("INSERT INTO recovery_keys VALUES (?,?) ON CONFLICT(customer_id) DO UPDATE SET digest=excluded.digest", (row["id"],digest(recovery)))
         status = 200
     elif path.endswith("/register"):
         name = data.get("name", "")
@@ -272,7 +272,7 @@ def manage(handler, customer_id, connect_db):
             db.execute("UPDATE customers SET name=?, organization=?, category=? WHERE id=?",
                        (name, org, role, customer_id))
         elif action in ("suspend", "reactivate"):
-            db.execute("UPDATE customers SET suspended=? WHERE id=?", (action == "suspend", customer_id))
+            db.execute("UPDATE customers SET suspended=? WHERE id=?", (int(action == "suspend"), customer_id))
         else:
             return handler.send_json(400, {"error": "Unknown customer action."})
         if handler.command == "DELETE" or action == "suspend" or (action == "edit" and role != row["category"]):

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import accounts
+import cloud_store
+import shutil
 import hashlib
 import hmac
 import base64
@@ -38,6 +40,10 @@ mimetypes.add_type("image/heif", ".heif")
 
 @contextmanager
 def connect_db():
+    if cloud_store.enabled():
+        with cloud_store.connect() as db:
+            yield db
+        return
     connection = sqlite3.connect(DATABASE)
     connection.row_factory = sqlite3.Row
     try:
@@ -50,6 +56,11 @@ def connect_db():
 def initialize():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(filename=DATA_DIR / "server.log", level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    if cloud_store.enabled():
+        cloud_store.validate()
+        with connect_db() as db:
+            db.execute("SELECT id FROM drive_market.listings LIMIT 0")
+        return
     UPLOADS.mkdir(exist_ok=True)
     with connect_db() as db:
         db.execute("""CREATE TABLE IF NOT EXISTS listings (
@@ -203,6 +214,8 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
             self.path = "/admin.html"
         elif route not in allowed and not re.fullmatch(r"/uploads/[a-f0-9]{32}\.(?:jpg|png|webp|heic|heif)", route):
             return self.send_error(404)
+        if cloud_store.enabled() and route.startswith("/uploads/"):
+            return self.serve_photo(route)
         return super().do_HEAD()
 
     def send_json(self, status, value, extra_headers=None):
@@ -308,6 +321,13 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
     def remove_listing_photos(self, photos):
         upload_root = UPLOADS.resolve()
         for photo in photos:
+            if cloud_store.enabled():
+                try:
+                    with cloud_store.photo_request("DELETE", Path(photo).name):
+                        pass
+                except (OSError, ValueError):
+                    logging.warning("Could not remove stored photo %s", Path(photo).name)
+                continue
             image_path = (UPLOADS / Path(photo).name).resolve()
             if image_path.parent == upload_root:
                 image_path.unlink(missing_ok=True)
@@ -393,7 +413,28 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
         static_paths = {"/", "/index.html", "/styles.css", "/app.js", "/admin.html", "/admin.css", "/admin.js", "/admin-tools.js", "/accounts.js"}
         if path not in static_paths and not re.fullmatch(r"/uploads/[a-f0-9]{32}\.(?:jpg|png|webp|heic|heif)", path):
             return self.send_error(404)
+        if cloud_store.enabled() and path.startswith("/uploads/"):
+            return self.serve_photo(path)
         return super().do_GET()
+
+    def serve_photo(self, path):
+        name = Path(path).name
+        try:
+            response = cloud_store.photo_request("GET", name)
+        except urllib.error.HTTPError as error:
+            error.close()
+            return self.send_error(404 if error.code in (400, 404) else 502)
+        except OSError:
+            return self.send_error(502)
+        with response:
+            self.send_response(200)
+            self.send_header("Content-Type", self.guess_type(name))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if response.headers.get("Content-Length"):
+                self.send_header("Content-Length", response.headers["Content-Length"])
+            self.end_headers()
+            if self.command != "HEAD":
+                shutil.copyfileobj(response, self.wfile)
 
     def do_DELETE(self):
         path_parts = [part for part in urlsplit(self.path).path.split("/") if part]
@@ -549,7 +590,7 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                     return self.send_json(400, {"error": "A valid payment request ID is required."})
                 reference = "dm-" + request_id
                 with connect_db() as db:
-                    inserted = db.execute("INSERT OR IGNORE INTO listing_payments (reference, email, seller_type, plan, amount_kes, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    inserted = db.execute("INSERT INTO listing_payments (reference, email, seller_type, plan, amount_kes, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(reference) DO NOTHING",
                                           (reference, email, seller_type, plan, amount_kes, datetime.now(timezone.utc).isoformat())).rowcount
                     existing = db.execute("SELECT * FROM listing_payments WHERE reference = ?", (reference,)).fetchone()
                     if (existing["email"], existing["seller_type"], existing["plan"]) != (email, seller_type, plan):
@@ -681,7 +722,11 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
         try:
             for image_type, content in uploads:
                 stored_name = f"{uuid.uuid4().hex}{MIME_EXTENSIONS[image_type]}"
-                (UPLOADS / stored_name).write_bytes(content)
+                if cloud_store.enabled():
+                    with cloud_store.photo_request("POST", stored_name, content, image_type):
+                        pass
+                else:
+                    (UPLOADS / stored_name).write_bytes(content)
                 stored_names.append("/uploads/" + stored_name)
 
             now = datetime.now(timezone.utc).isoformat()
@@ -717,9 +762,8 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
             return self.send_json(201, listing_from_row(row))
         except Exception as error:
             logging.exception("Could not save marketplace listing %s", listing_id)
-            for name in stored_names:
-                (UPLOADS / Path(name).name).unlink(missing_ok=True)
-            return self.send_json(500, {"error": "Could not save the listing: " + str(error)})
+            self.remove_listing_photos(stored_names)
+            return self.send_json(500, {"error": "Could not save the listing. Contact support before retrying payment."})
     def log_message(self, format, *args):
         print(f"[{self.log_date_time_string()}] {self.address_string()} {format % args}")
 
