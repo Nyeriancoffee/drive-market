@@ -331,7 +331,7 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
             if not self.require_admin():
                 return
             with connect_db() as db:
-                rows = db.execute("""SELECT c.id,c.name,c.email,c.category,c.organization,c.created_at,
+                rows = db.execute("""SELECT c.id,c.name,c.email,c.category,c.organization,c.created_at,c.suspended,
                     (SELECT COUNT(*) FROM listings l WHERE l.customer_id=c.id) AS listing_count
                     FROM customers c ORDER BY c.created_at DESC""").fetchall()
             return self.send_json(200, [dict(row) for row in rows])
@@ -387,7 +387,7 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
             return self.send_json(200, [apply_merchandising(item, merch, public=True) for item in visible])
         if path == "/api/listings":
             with connect_db() as db:
-                rows = db.execute("SELECT * FROM listings WHERE status = 'active' ORDER BY created_at DESC").fetchall()
+                rows = db.execute("SELECT * FROM listings WHERE status = 'active' AND NOT EXISTS (SELECT 1 FROM customers WHERE id=listings.customer_id AND suspended=1) ORDER BY created_at DESC").fetchall()
             merch = merchandising_map()
             return self.send_json(200, [apply_merchandising(listing_from_row(row), merch, public=True) for row in rows])
         static_paths = {"/", "/index.html", "/styles.css", "/app.js", "/admin.html", "/admin.css", "/admin.js", "/admin-tools.js", "/accounts.js"}
@@ -397,6 +397,8 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
 
     def do_DELETE(self):
         path_parts = [part for part in urlsplit(self.path).path.split("/") if part]
+        if len(path_parts) == 4 and path_parts[:3] == ["api", "admin", "customers"]:
+            return accounts.manage(self, path_parts[3], connect_db)
         if len(path_parts) == 4 and path_parts[:3] == ["api", "admin", "listings"]:
             if not self.require_admin():
                 return
@@ -436,6 +438,8 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
 
     def do_PATCH(self):
         path_parts = [part for part in urlsplit(self.path).path.split("/") if part]
+        if len(path_parts) == 4 and path_parts[:3] == ["api", "admin", "customers"]:
+            return accounts.manage(self, path_parts[3], connect_db)
         if len(path_parts) != 4 or path_parts[:3] != ["api", "admin", "listings"]:
             return self.send_json(404, {"error": "Endpoint not found."})
         if not self.require_admin():
@@ -690,6 +694,10 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
             transmission = "New" if kind == "parts" else fields.get("transmission", "Automatic")
 
             with connect_db() as db:
+                db.execute("BEGIN IMMEDIATE")
+                if customer and not db.execute("SELECT 1 FROM customers WHERE id=? AND category=? AND suspended=0",
+                                               (customer["id"], customer["category"])).fetchone():
+                    raise RuntimeError("Account changed. Please sign in again.")
                 if payment_reference:
                     cursor = db.execute("UPDATE listing_payments SET status = 'used', consumed_at = ? WHERE reference = ? AND status = 'paid'",
                                         (now, payment_reference))

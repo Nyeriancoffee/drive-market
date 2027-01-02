@@ -38,10 +38,87 @@ async function loadCustomers() {
       for (const value of [account.name + (account.organization ? ' · ' + account.organization : ''), account.email, account.category, account.listing_count, account.created_at]) {
         const td = document.createElement('td'); td.textContent = value; tr.append(td);
       }
+      const status = tr.insertCell();
+      status.textContent = account.suspended ? 'Suspended' : 'Active';
+      status.className = account.suspended ? 'account-paused' : 'account-active';
+      const controls = tr.insertCell();
+      controls.className = 'customer-controls';
+      for (const action of ['edit', account.suspended ? 'reactivate' : 'suspend', 'delete']) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = action[0].toUpperCase() + action.slice(1);
+        button.className = 'secondary-button';
+        if (action === 'delete' && account.listing_count) {
+          button.disabled = true;
+          button.title = 'Suspend customers with listings instead';
+        }
+        button.onclick = () => manageCustomer(account, action);
+        controls.append(button);
+      }
       rows.append(tr);
     }
-    $('#customer-admin-summary').textContent = customers.length + ' registered customer accounts';
+    $('#customer-admin-summary').textContent = customers.length + ' registered · ' + customers.filter(c => c.suspended).length + ' suspended';
     message.textContent = customers.length ? '' : 'No customer accounts registered yet.';
   } catch (error) { rows.replaceChildren(); message.textContent = error.message; }
 }
 $('#refresh-customers').addEventListener('click', loadCustomers);
+
+function manageCustomer(account, action) {
+  const dialog = $('#customer-editor');
+  const form = $('#customer-edit-form');
+  const fields = form.elements;
+  const save = $('#customer-save');
+  const error = $('#customer-error');
+  const editing = action === 'edit';
+  const deleting = action === 'delete';
+  const label = {edit:'Edit', suspend:'Suspend', reactivate:'Reactivate', delete:'Delete'}[action];
+  form.reset();
+  $('#customer-title').textContent = label + ' customer';
+  $('#customer-identity').textContent = account.name + ' · ' + account.email;
+  $('#customer-fields').hidden = !editing;
+  fields.fullName.disabled = fields.organization.disabled = !editing;
+  fields.category.disabled = !editing || account.listing_count > 0;
+  fields.fullName.value = account.name;
+  fields.category.value = account.category;
+  fields.organization.value = account.organization;
+  fields.category.onchange = () => {
+    fields.organization.required = ['Dealership','Organization / fleet','Parts seller'].includes(fields.category.value);
+  };
+  fields.category.onchange();
+  $('#customer-confirm').hidden = !deleting;
+  fields.confirmation.disabled = !deleting;
+  $('#customer-impact').textContent = {
+    edit: account.listing_count ? 'Existing listings keep their details. Category is locked while the customer owns listings.' : 'Changing category signs the customer out. Their login email stays the same.',
+    suspend: 'Sign out this customer, block sign-in and hide their account listings from the marketplace until reactivated.',
+    reactivate: 'Allow sign-in again. Previously visible listings will return. Individually hidden listings stay hidden.',
+    delete: 'Permanently remove this account and its sign-in details. Payment history stays on file. This cannot be undone.'
+  }[action];
+  save.textContent = editing ? 'Save changes' : label + ' account';
+  save.classList.toggle('danger-action', deleting);
+  save.disabled = false;
+  error.textContent = '';
+  $('#customer-cancel').onclick = () => dialog.close();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    if (deleting && fields.confirmation.value.trim() !== account.email) {
+      error.textContent = 'Enter the exact email shown above.';
+      return;
+    }
+    const payload = editing ? {action, name:fields.fullName.value, category:fields.category.value,
+      organization:fields.organization.value} : deleting ? {confirm:fields.confirmation.value.trim()} : {action};
+    save.disabled = true;
+    try {
+      await api('/api/admin/customers/' + encodeURIComponent(account.id), {
+        method:deleting ? 'DELETE' : 'PATCH',
+        headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
+      });
+      dialog.close();
+      await loadCustomers();
+    } catch (e) {
+      if (!authorization) dialog.close();
+      error.textContent = e.message;
+    } finally { save.disabled = false; }
+  };
+  dialog.showModal();
+}

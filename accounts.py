@@ -35,6 +35,8 @@ def initialize(db):
     db.execute("""CREATE TABLE IF NOT EXISTS customer_attempts (
         bucket TEXT PRIMARY KEY, count INTEGER NOT NULL, expires INTEGER NOT NULL
     )""")
+    if "suspended" not in {row[1] for row in db.execute("PRAGMA table_info(customers)")}:
+        db.execute("ALTER TABLE customers ADD COLUMN suspended INTEGER NOT NULL DEFAULT 0")
     if "customer_id" not in {row[1] for row in db.execute("PRAGMA table_info(listings)")}:
         db.execute("ALTER TABLE listings ADD COLUMN customer_id TEXT")
     db.execute("CREATE INDEX IF NOT EXISTS listings_customer ON listings(customer_id)")
@@ -75,7 +77,7 @@ def current_customer(handler, connect_db):
         return None
     with connect_db() as db:
         return db.execute("""SELECT c.* FROM customers c JOIN customer_sessions s ON c.id=s.customer_id
-                            WHERE s.token_hash=? AND s.expires>?""", (digest(token), int(time.time()))).fetchone()
+                            WHERE c.suspended=0 AND s.token_hash=? AND s.expires>?""", (digest(token), int(time.time()))).fetchone()
 
 
 def cookie_header(handler, token="", expires=0):
@@ -174,11 +176,12 @@ def handle_post(handler, path, connect_db):
         with connect_db() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM customers WHERE email=?", (email,)).fetchone()
-            if not row or not (valid_code(db,email,"reset",code) or db.execute(
+            if not row or row["suspended"] or not (valid_code(db,email,"reset",code) or db.execute(
                     "DELETE FROM recovery_keys WHERE customer_id=? AND digest=?", (row["id"],digest(code))).rowcount):
                 return handler.send_json(400, {"error": "Invalid or expired recovery code."})
             recovery = secrets.token_urlsafe(24)
             db.execute("UPDATE customers SET password_hash=? WHERE id=?", (password_hash(password),row["id"]))
+            row = db.execute("SELECT * FROM customers WHERE email=?", (email,)).fetchone()
             db.execute("DELETE FROM customer_sessions WHERE customer_id=?", (row["id"],))
             db.execute("DELETE FROM email_codes WHERE email=?", (email,))
             db.execute("INSERT OR REPLACE INTO recovery_keys VALUES (?,?)", (row["id"],digest(recovery)))
@@ -219,6 +222,10 @@ def handle_post(handler, path, connect_db):
     token = secrets.token_urlsafe(32)
     now = int(time.time())
     with connect_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if not db.execute("SELECT 1 FROM customers WHERE id=? AND suspended=0 AND password_hash=?",
+                          (row["id"], row["password_hash"])).fetchone():
+            return handler.send_json(403, {"error": "Account unavailable. Contact support."})
         db.execute("DELETE FROM customer_sessions WHERE expires<=?", (now,))
         old = session_token(handler)
         if old:
@@ -228,3 +235,46 @@ def handle_post(handler, path, connect_db):
     if recovery:
         result["recovery"] = recovery
     return handler.send_json(status, result, {"Set-Cookie": cookie_header(handler, token, SESSION_SECONDS)})
+
+
+def manage(handler, customer_id, connect_db):
+    if not handler.require_admin():
+        return
+    if not same_origin(handler):
+        return handler.send_json(403, {"error": "Cross-origin requests are not allowed."})
+    data = handler.read_json_body(4096) or {}
+    action = data.get("action")
+    with connect_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM customers WHERE id=?", (customer_id,)).fetchone()
+        if not row:
+            return handler.send_json(404, {"error": "Customer no longer exists."})
+        owns = db.execute("SELECT 1 FROM listings WHERE customer_id=? LIMIT 1", (customer_id,)).fetchone()
+        if handler.command == "DELETE":
+            if data.get("confirm") != row["email"]:
+                return handler.send_json(400, {"error": "Enter the account email to confirm."})
+            if owns:
+                return handler.send_json(409, {"error": "This account still owns listings. Suspend it instead."})
+            db.execute("DELETE FROM recovery_keys WHERE customer_id=?", (customer_id,))
+            db.execute("DELETE FROM email_codes WHERE email=?", (row["email"],))
+            db.execute("DELETE FROM customers WHERE id=?", (customer_id,))
+        elif action == "edit":
+            name, org, role = (data.get(k) for k in ("name", "organization", "category"))
+            if not isinstance(name, str) or not isinstance(org, str) or role not in ROLES:
+                return handler.send_json(400, {"error": "Invalid profile."})
+            name, org = name.strip(), org.strip()
+            if not 2 <= len(name) <= 100 or len(org) > 160:
+                return handler.send_json(400, {"error": "Check the name and organization lengths."})
+            if role in ("Dealership", "Organization / fleet", "Parts seller") and not org:
+                return handler.send_json(400, {"error": "Enter a business name."})
+            if owns and role != row["category"]:
+                return handler.send_json(409, {"error": "Category cannot change while this customer owns listings."})
+            db.execute("UPDATE customers SET name=?, organization=?, category=? WHERE id=?",
+                       (name, org, role, customer_id))
+        elif action in ("suspend", "reactivate"):
+            db.execute("UPDATE customers SET suspended=? WHERE id=?", (action == "suspend", customer_id))
+        else:
+            return handler.send_json(400, {"error": "Unknown customer action."})
+        if handler.command == "DELETE" or action == "suspend" or (action == "edit" and role != row["category"]):
+            db.execute("DELETE FROM customer_sessions WHERE customer_id=?", (customer_id,))
+    return handler.send_json(200, {"ok": True})

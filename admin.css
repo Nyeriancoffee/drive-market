@@ -3,3 +3,16 @@
 .transaction-panel{margin-top:20px}.log-heading{margin:0;padding:16px 20px 8px;font:700 14px var(--display);color:var(--forest)}.transaction-panel .dashboard-message{padding:0 20px}.inventory-label{display:block;margin-top:4px;color:var(--muted);font-size:10px}.editor-dialog{width:min(440px,calc(100% - 32px));padding:24px;border:1px solid var(--line);border-radius:8px;color:var(--ink);background:#fff}.editor-dialog::backdrop{background:#18221d80}.editor-dialog form{display:grid;gap:8px}.editor-dialog h2,.editor-dialog p{margin:0}.editor-dialog label{font-size:12px;font-weight:700;margin-top:6px}.editor-dialog input,.editor-dialog select{width:100%;min-height:40px;padding:8px;border:1px solid var(--line);border-radius:4px;background:white;color:var(--ink)}.editor-dialog .heading-actions{align-items:center}.editor-dialog .primary-button{margin:0}.row-actions{flex-wrap:wrap}
 
 .seller-cell a{color:#315b39;font-weight:700;text-decoration:underline;text-underline-offset:2px}
+#customer-editor [hidden]{display:none!important}
+#customer-identity{overflow-wrap:anywhere;font-weight:700}
+#customer-impact{font-size:13px;color:var(--muted);margin-top:8px}
+#customer-fields label,#customer-confirm{display:grid;gap:4px}
+#customer-error,.customer-controls button:last-child{color:#a32b23}
+#customer-save.danger-action{background:#a32b23;color:white}
+#customer-rows .customer-controls{white-space:nowrap;width:1%}
+.customer-controls button{margin:2px;padding:7px 10px;font-size:12px}
+.customer-controls button:disabled{opacity:.45;cursor:not-allowed}
+#customer-rows .account-active{color:#216342;font-weight:700}
+#customer-rows .account-paused{color:#a04416;font-weight:700}
+#customer-rows td{overflow-wrap:anywhere;min-width:82px}
+#customer-rows td:nth-child(2){min-width:160px}

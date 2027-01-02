@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="admin.css?v=20261220-contact5">
-  <script src="admin.js?v=20270101-accounts" defer></script>
+  <link rel="stylesheet" href="admin.css?v=20270102-manage">
+  <script src="admin.js?v=20270102-manage" defer></script>
   <script src="admin-tools.js?v=20261220-contact5" defer></script>
 </head>
 <body>
@@ -56,7 +56,7 @@
       <aside class="demo-note"><strong>Sample and seller listings</strong><span>Demo samples can be hidden or restored. Seller submissions can be hidden, restored, or permanently deleted with their uploaded photos.</span></aside>
       <section class="inventory-panel transaction-panel">
         <div class="toolbar"><div><h2>Customer accounts</h2><p id="customer-admin-summary">Registered account categories and listings.</p></div><button class="secondary-button" id="refresh-customers" type="button">↻ Refresh accounts</button></div>
-        <div class="table-scroll"><table><thead><tr><th>Name / business</th><th>Email</th><th>Category</th><th>Listings</th><th>Joined</th></tr></thead><tbody id="customer-rows"></tbody></table></div>
+        <div class="table-scroll"><table><thead><tr><th>Name / business</th><th>Email</th><th>Category</th><th>Listings</th><th>Joined</th><th>Status</th><th>Manage</th></tr></thead><tbody id="customer-rows"></tbody></table></div>
         <p class="dashboard-message" id="customer-admin-message" role="status"></p>
       </section>
       <section class="inventory-panel transaction-panel">
@@ -84,5 +84,21 @@
     </form>
   </dialog>
   <footer class="admin-footer">Drive Market · Kenya · Admin tools</footer>
+  <dialog class="editor-dialog" id="customer-editor" aria-labelledby="customer-title">
+    <form id="customer-edit-form">
+      <h2 id="customer-title"></h2>
+      <p id="customer-identity"></p>
+      <div id="customer-fields">
+        <label>Full name<input name="fullName" required minlength="2" maxlength="100"></label>
+        <label>Category<select name="category"><option>Buyer</option><option>Private owner</option><option>Broker / agent</option><option>Dealership</option><option>Organization / fleet</option><option>Parts seller</option></select></label>
+        <label>Business / organization<input name="organization" maxlength="160"></label>
+      </div>
+      <p id="customer-impact"></p>
+      <label id="customer-confirm">Type the account email to confirm deletion<input name="confirmation" autocomplete="off" required></label>
+      <p role="alert" id="customer-error"></p>
+      <div class="heading-actions"><button class="secondary-button" type="button" id="customer-cancel">Cancel</button>
+      <button class="primary-button" type="submit" id="customer-save">Save changes</button></div>
+    </form>
+  </dialog>
 </body>
 </html>

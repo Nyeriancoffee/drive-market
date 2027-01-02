@@ -64,6 +64,33 @@ class AccountTests(unittest.TestCase):
         self.assertNotIn("password_hash", data)
         return data, cookie.split(";")[0]
 
+    def test_admin_management(self):
+        account, cookie = self.register("manage@example.test")
+        path = "/api/admin/customers/" + account["id"]
+        auth = {"Authorization":"Basic "+base64.b64encode(b"test-admin:test-only-password-1234").decode()}
+        def change(action, **data):
+            return self.request("PATCH", path, dict(action=action, **data), headers=auth)[0]
+        self.assertEqual(self.request("PATCH",path,{"action":"suspend"},cookie)[0],401)
+        self.assertEqual(change("edit", name="New Name", organization="Shop",category="Dealership"),200)
+        self.assertEqual(self.request("GET","/api/account/me",cookie=cookie)[1]["name"],"New Name")
+        self.assertEqual(change("edit", name="New Name", organization="Shop",category="Admin"),400)
+        status, item, _ = self.upload(cookie, account["email"], "Dealership")
+        self.assertEqual(status,201)
+        confirm = {"confirm":account["email"]}
+        self.assertEqual(self.request("DELETE",path,confirm,headers=auth)[0],409)
+        self.assertEqual(change("suspend"),200)
+        self.assertEqual(self.request("GET","/api/account/me",cookie=cookie)[0],401)
+        self.assertEqual(self.request("GET","/api/listings")[1],[])
+        login = {"email":account["email"],"password":"test-only-customer-password"}
+        self.assertEqual(self.request("POST","/api/account/login",login)[0],403)
+        self.assertEqual(change("reactivate"),200)
+        self.assertEqual(len(self.request("GET","/api/listings")[1]),1)
+        self.assertEqual(self.request("POST","/api/account/login",login)[0],200)
+        self.assertEqual(self.request("DELETE","/api/admin/listings/"+item["id"],headers=auth)[0],200)
+        self.assertEqual(self.request("DELETE",path,{},headers=auth)[0],400)
+        self.assertEqual(self.request("DELETE",path,confirm,headers=auth)[0],200)
+        self.assertEqual(self.request("POST","/api/account/login",login)[0],401)
+
     def test_recovery(self):
         account,cookie = self.register("demo@example.org")
         body = dict(email=account["email"],code=account["recovery"],password="new-password-for-test")
