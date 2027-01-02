@@ -3,6 +3,7 @@ import base64
 import http.client
 import json
 import os
+from contextlib import closing
 import sqlite3
 import tempfile
 import threading
@@ -19,10 +20,11 @@ class AccountTests(unittest.TestCase):
         root = Path(self.temp.name)
         self.patch = patch.multiple(server, DATA_DIR=root, UPLOADS=root / "uploads", DATABASE=root / "marketplace.sqlite3")
         self.patch.start()
-        self.env = patch.dict(os.environ, {"ADMIN_USERNAME": "test-admin", "ADMIN_PASSWORD": "test-only-password-1234", "RENDER": ""})
+        self.env = patch.dict(os.environ, {"ADMIN_USERNAME": "test-admin", "ADMIN_PASSWORD": "test-only-password-1234", "RENDER": "", "RESEND_API_KEY": "", "MAIL_FROM": ""})
         self.env.start()
-        server.initialize()
-        server.initialize()  # idempotent migration
+        with patch.object(server.logging, 'basicConfig'):
+            server.initialize()
+            server.initialize()  # idempotent migration
         self.http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.MarketplaceHandler)
         self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
         self.thread.start()
@@ -61,6 +63,25 @@ class AccountTests(unittest.TestCase):
         self.assertIn("SameSite=Strict", cookie)
         self.assertNotIn("password_hash", data)
         return data, cookie.split(";")[0]
+
+    def test_recovery(self):
+        account,cookie = self.register("demo@example.org")
+        body = dict(email=account["email"],code=account["recovery"],password="new-password-for-test")
+        status,updated,_ = self.request("POST","/api/account/reset",body)
+        self.assertEqual(status,200)
+        self.assertNotEqual(account["recovery"],updated["recovery"])
+        self.assertEqual(self.request("GET","/api/account/me",cookie=cookie)[0],401)
+        self.assertEqual(self.request("POST","/api/account/reset",body)[0],400)
+        self.assertEqual(self.request("POST","/api/account/login",body)[0],200)
+
+    def test_mail(self):
+        with patch.dict(os.environ,{"RESEND_API_KEY":"dummy","MAIL_FROM":"test@example.org"}), patch("accounts.send_code") as mail:
+            body=dict(email="test@example.org",name="Test User",password="test-password-only",category="Buyer")
+            self.assertEqual(self.request("POST","/api/account/register",body)[0],400)
+            for purpose,status in (("register",201),("reset",200)):
+                self.assertEqual(self.request("POST","/api/account/code",dict(email=body["email"],purpose=purpose))[0],200)
+                body["code"]=mail.call_args.args[1]
+                self.assertEqual(self.request("POST","/api/account/"+purpose,body)[0],status)
 
     def upload(self, cookie, email, category, account_required=True):
         fields = {"kind": "parts", "year": "2020", "make": "Toyota", "model": "Harrier",
@@ -109,7 +130,7 @@ class AccountTests(unittest.TestCase):
         status, _, new_cookie = self.request("POST", "/api/account/login", {"email":dealer["email"],"password":"test-only-customer-password"})
         self.assertEqual(status, 200)
         self.assertEqual(self.request("DELETE", path, cookie=new_cookie.split(";")[0])[0], 200)
-        with sqlite3.connect(server.DATABASE) as db:
+        with closing(sqlite3.connect(server.DATABASE)) as db:
             stored = db.execute("SELECT password_hash FROM customers WHERE id=?", (dealer["id"],)).fetchone()[0]
             self.assertNotIn("test-only-customer-password", stored)
             self.assertEqual(len(stored.split(":")), 2)

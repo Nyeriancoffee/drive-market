@@ -15,7 +15,7 @@ async function customerApi(path, options = {}) {
 
 function setCustomer(account) {
   customerAccount = account;
-  document.querySelector("#open-account").textContent = account ? "My account" : "Sign in";
+  document.querySelector("#open-account").textContent = account ? "My account" : "Sign in / Sign up";
 }
 
 async function refreshCustomer() {
@@ -23,21 +23,48 @@ async function refreshCustomer() {
   catch (error) { if (error.status === 401) setCustomer(null); }
 }
 
-function customerForm(register = false) {
-  openDialog(`<h2 class="dialog-title" id="dialog-title">${register ? "Create your account" : "Welcome back"}</h2>
-    <p class="dialog-lede">${register ? "Choose the category that describes how you use Drive Market." : "Sign in to manage your Drive Market account."}</p>
+function customerForm(register = false, reset = false) {
+  openDialog(`<h2 class="dialog-title" id="dialog-title">${reset ? "Reset your password" : register ? "Create your account" : "Welcome back"}</h2>
+    <p class="dialog-lede">${reset ? "Use your private recovery code and choose a new password." : register ? "Choose the category that describes how you use Drive Market." : "Sign in to manage your Drive Market account."}</p>
     <form class="dialog-form" id="customer-form">
       ${register ? `<div class="form-field"><label for="customer-name">Full name</label><input id="customer-name" name="name" autocomplete="name" required minlength="2" maxlength="100"></div>
       <div class="form-field"><label for="customer-category">Account category</label><select id="customer-category" name="category" required>${customerCategories.map(role => '<option>' + esc(role) + '</option>').join("")}</select></div>
       <div class="form-field hidden" id="customer-organization-field"><label for="customer-organization">Business / organization name</label><input id="customer-organization" name="organization" autocomplete="organization" maxlength="160"></div>` : ""}
       <div class="form-field"><label for="customer-email">Email address</label><input id="customer-email" name="email" type="email" autocomplete="email" required maxlength="254"></div>
-      <div class="form-field"><label for="customer-password">Password</label><input id="customer-password" name="password" type="password" autocomplete="${register ? "new-password" : "current-password"}" required maxlength="128" ${register ? 'minlength="12"' : ''}>${register ? '<span class="form-help">Use at least 12 characters. Choose a unique password.</span>' : ''}</div>
+      <div class="form-field"><label for="customer-password">${reset ? "New password" : "Password"}</label><input id="customer-password" name="password" type="password" autocomplete="${register || reset ? "new-password" : "current-password"}" required maxlength="128" ${register || reset ? 'minlength="12"' : ''}>${register ? '<span class="form-help">Use at least 12 characters. Choose a unique password.</span>' : ''}</div>
+      ${register || reset ? `<div class="form-field" id="code-box" ${reset ? "" : "hidden"}>
+        <label for="customer-code">${reset ? "Recovery code" : "Email verification code"}</label>
+        <input id="customer-code" name="code" autocomplete="one-time-code" maxlength="100" ${reset ? "required" : ""}>
+        <button type="button" class="back-link" id="request-code" hidden>Email me a code</button></div>` :
+        '<button type="button" class="back-link" id="forgot">Forgot password?</button>'}
       <p class="account-message" role="status"></p>
-      <button class="button button-dark form-submit" type="submit">${register ? "Create account" : "Sign in"}</button>
-      <button class="back-link" type="button" id="customer-toggle">${register ? "Already have an account? Sign in" : "New to Drive Market? Create an account"}</button>
+      <button class="button button-dark form-submit" type="submit">${reset ? "Reset password" : register ? "Create account" : "Sign in"}</button>
+      <button class="back-link" type="button" id="customer-toggle">${register || reset ? "Already have an account? Sign in" : "New to Drive Market? Create an account"}</button>
     </form>`);
   const form = document.querySelector("#customer-form");
-  document.querySelector("#customer-toggle").onclick = () => customerForm(!register);
+  document.querySelector("#customer-toggle").onclick = () => customerForm(!register && !reset);
+  if (!register && !reset) form.querySelector("#forgot").onclick = () => customerForm(false,true);
+  else {
+    const send = form.querySelector("#request-code");
+    const message = form.querySelector(".account-message");
+    customerApi("/api/account/options").then(options => {
+      if (!options.mail) return;
+      send.hidden = false;
+      form.querySelector("#code-box").hidden = false;
+      form.elements.code.required = true;
+    }).catch(() => {});
+    send.onclick = async () => {
+      if (!form.elements.email.reportValidity()) return;
+      send.disabled = true;
+      try {
+        await customerApi("/api/account/code", {method:"POST", body:JSON.stringify({
+          email:form.elements.email.value, purpose:reset ? "reset" : "register"
+        })});
+        message.textContent = "Check your email. Your code expires in 10 minutes.";
+      } catch (error) { message.textContent = error.message; }
+      finally { send.disabled = false; }
+    };
+  }
   if (register) {
     const role = form.elements.category;
     role.onchange = () => {
@@ -57,7 +84,19 @@ function customerForm(register = false) {
     message.textContent = "Please wait…";
     try {
       const data = Object.fromEntries(new FormData(form));
-      setCustomer(await customerApi("/api/account/" + (register ? "register" : "login"), { method: "POST", body: JSON.stringify(data) }));
+      const action = reset ? "reset" : register ? "register" : "login";
+      const account = await customerApi("/api/account/" + action, { method:"POST", body:JSON.stringify(data) });
+      const recovery = account.recovery;
+      delete account.recovery;
+      setCustomer(account);
+      if (recovery) {
+        openDialog(`<h2 class="dialog-title" id="dialog-title">Save your recovery code</h2>
+          <p class="dialog-lede">Store this code in your password manager. You can use it once to reset your password. We won’t show it again.</p>
+          <div class="account-profile"><code style="overflow-wrap:anywhere;user-select:all">${esc(recovery)}</code></div>
+          <button class="button button-dark" id="account-continue">Continue to my account</button>`);
+        document.querySelector("#account-continue").onclick = customerDashboard;
+        return;
+      }
       await customerDashboard();
     } catch (error) { message.textContent = error.message; }
     finally { button.disabled = false; }

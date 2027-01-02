@@ -1,4 +1,6 @@
 """Customer authentication and account data for Drive Market."""
+import json
+import urllib.request
 import hashlib
 import hmac
 import os
@@ -17,6 +19,10 @@ DUMMY_SALT = bytes(16)
 
 
 def initialize(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS recovery_keys (
+        customer_id TEXT PRIMARY KEY, digest TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS email_codes (
+        email TEXT PRIMARY KEY, purpose TEXT, digest TEXT, expires INTEGER)""")
     db.execute("""CREATE TABLE IF NOT EXISTS customers (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE,
         category TEXT NOT NULL, organization TEXT NOT NULL, password_hash TEXT NOT NULL,
@@ -104,6 +110,21 @@ def attempt_allowed(connect_db, email, peer):
         return allowed
 
 
+def send_code(email, code):
+    payload = {"from": os.environ["MAIL_FROM"], "to": [email],
+               "subject": "Drive Market verification code",
+               "text": f"Your Drive Market code is {code}. It expires in 10 minutes. Never share this code."}
+    request = urllib.request.Request("https://api.resend.com/emails", data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + os.environ["RESEND_API_KEY"]})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        response.read()
+
+
+def valid_code(db, email, purpose, code):
+    return db.execute("DELETE FROM email_codes WHERE email=? AND purpose=? AND digest=? AND expires>?",
+                      (email, purpose, digest(code), time.time())).rowcount == 1
+
+
 def handle_post(handler, path, connect_db):
     if not same_origin(handler):
         return handler.send_json(403, {"error": "Cross-origin account requests are not allowed."})
@@ -113,11 +134,13 @@ def handle_post(handler, path, connect_db):
             with connect_db() as db:
                 db.execute("DELETE FROM customer_sessions WHERE token_hash=?", (digest(token),))
         return handler.send_json(200, {"signed_out": True}, {"Set-Cookie": cookie_header(handler)})
-    if path not in ("/api/account/register", "/api/account/login"):
+    if path not in ("/api/account/register", "/api/account/login", "/api/account/reset", "/api/account/code"):
         return handler.send_json(404, {"error": "Account endpoint not found."})
     if handler.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
         return handler.send_json(415, {"error": "Send JSON account details."})
     data = handler.read_json_body(8192)
+    if path.endswith("/code") and data:
+        data["password"] = "unused"
     if not data or not isinstance(data.get("email"), str) or not isinstance(data.get("password"), str):
         return handler.send_json(400, {"error": "Enter an email and password."})
     email = data["email"].strip().lower()
@@ -126,7 +149,41 @@ def handle_post(handler, path, connect_db):
         return handler.send_json(400, {"error": "Enter a valid email and password."})
     if not attempt_allowed(connect_db, email, handler.client_address[0]):
         return handler.send_json(429, {"error": "Too many attempts. Wait 15 minutes before retrying."})
-    if path.endswith("/register"):
+    enabled = bool(os.getenv("RESEND_API_KEY") and os.getenv("MAIL_FROM"))
+    code = str(data.get("code", "")).strip()
+    recovery = None
+    if path.endswith("/code"):
+        purpose = data.get("purpose")
+        if not enabled:
+            return handler.send_json(503, {"error": "Email delivery is unavailable. Use your saved recovery code."})
+        if purpose not in ("register", "reset"):
+            return handler.send_json(400, {"error": "Invalid request."})
+        code = secrets.token_hex(5)
+        try:
+            send_code(email, code)
+        except (OSError, ValueError):
+            return handler.send_json(503, {"error": "Could not send email. Try again later."})
+        with connect_db() as db:
+            db.execute("DELETE FROM email_codes WHERE expires<=?", (time.time(),))
+            db.execute("INSERT OR REPLACE INTO email_codes VALUES(?,?,?,?)",
+                       (email, purpose, digest(code), int(time.time())+600))
+        return handler.send_json(200, {"sent": True})
+    if path.endswith("/reset"):
+        if len(password)<12:
+            return handler.send_json(400, {"error": "Use at least 12 characters."})
+        with connect_db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM customers WHERE email=?", (email,)).fetchone()
+            if not row or not (valid_code(db,email,"reset",code) or db.execute(
+                    "DELETE FROM recovery_keys WHERE customer_id=? AND digest=?", (row["id"],digest(code))).rowcount):
+                return handler.send_json(400, {"error": "Invalid or expired recovery code."})
+            recovery = secrets.token_urlsafe(24)
+            db.execute("UPDATE customers SET password_hash=? WHERE id=?", (password_hash(password),row["id"]))
+            db.execute("DELETE FROM customer_sessions WHERE customer_id=?", (row["id"],))
+            db.execute("DELETE FROM email_codes WHERE email=?", (email,))
+            db.execute("INSERT OR REPLACE INTO recovery_keys VALUES (?,?)", (row["id"],digest(recovery)))
+        status = 200
+    elif path.endswith("/register"):
         name = data.get("name", "")
         organization = data.get("organization", "")
         category = data.get("category", "")
@@ -137,10 +194,16 @@ def handle_post(handler, path, connect_db):
             return handler.send_json(400, {"error": "Enter a name and a password of at least 12 characters."})
         if category in ("Dealership", "Organization / fleet", "Parts seller") and not organization:
             return handler.send_json(400, {"error": "Enter the business or organization name."})
+        if enabled and not code:
+            return handler.send_json(400, {"error":"Request a verification code and enter it below."})
+        recovery = secrets.token_urlsafe(24)
         account_id = secrets.token_hex(16)
         hashed = password_hash(password)
         try:
             with connect_db() as db:
+                if enabled and not valid_code(db,email,"register",code):
+                    return handler.send_json(400, {"error":"Invalid or expired email code."})
+                db.execute("INSERT INTO recovery_keys VALUES (?,?)",(account_id,digest(recovery)))
                 db.execute("INSERT INTO customers(id,name,email,category,organization,password_hash) VALUES(?,?,?,?,?,?)",
                            (account_id, name, email, category, organization, hashed))
                 row = db.execute("SELECT * FROM customers WHERE id=?", (account_id,)).fetchone()
@@ -161,4 +224,7 @@ def handle_post(handler, path, connect_db):
         if old:
             db.execute("DELETE FROM customer_sessions WHERE token_hash=?", (digest(old),))
         db.execute("INSERT INTO customer_sessions VALUES (?,?,?)", (digest(token), row["id"], now + SESSION_SECONDS))
-    return handler.send_json(status, public_customer(row), {"Set-Cookie": cookie_header(handler, token, SESSION_SECONDS)})
+    result = public_customer(row)
+    if recovery:
+        result["recovery"] = recovery
+    return handler.send_json(status, result, {"Set-Cookie": cookie_header(handler, token, SESSION_SECONDS)})

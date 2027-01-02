@@ -306,6 +306,8 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                 image_path.unlink(missing_ok=True)
 
     def do_GET(self):
+        if self.path == "/api/account/options":
+            return self.send_json(200, {"mail": bool(os.getenv("RESEND_API_KEY") and os.getenv("MAIL_FROM"))})
         path = urlsplit(self.path).path
         if path in ("/api/account/me", "/api/account/listings"):
             customer = accounts.current_customer(self, connect_db)

@@ -36,3 +36,6 @@
 .account-listing div{display:grid;gap:4px;min-width:0;overflow-wrap:anywhere}.account-listing strong{color:var(--ink)}
 .account-message{color:#86432f;font-size:13px;margin:0}
 @media(max-width:640px){.nav-actions{gap:7px}.account-link{font-size:10px}.nav-actions .saved-link{padding:0}.nav-actions #open-sell{gap:4px}.nav-wrap{width:calc(100% - 24px)}}
+
+#customer-form [hidden]{display:none!important}
+@media(max-width:480px){.nav-wrap{flex-wrap:wrap;height:auto;row-gap:6px;padding-block:8px}.nav-actions{flex-wrap:wrap}.nav-actions .account-link{font-size:12px}}
