@@ -110,13 +110,15 @@ class AccountTests(unittest.TestCase):
                 body["code"]=mail.call_args.args[1]
                 self.assertEqual(self.request("POST","/api/account/"+purpose,body)[0],status)
 
-    def upload(self, cookie, email, category, account_required=True, payment=None):
+    def upload(self, cookie, email, category, account_required=True, payment=None, submission=None):
         fields = {"kind": "parts", "year": "2020", "make": "Toyota", "model": "Harrier",
                   "price": "5000", "location": "Nairobi", "condition": "New", "description": "Test part",
                   "seller_type": category, "seller_name": "Demo", "seller_phone": "0712345678",
                   "seller_email": email, "owner_token": "x"*40}
         if payment:
             fields.update(kind="cars", payment_reference=payment)
+        if submission:
+            fields.update(kind="cars", use_allowance="true", submission_id=submission)
         if account_required:
             fields["account_required"] = "true"
         boundary = "test-boundary"
@@ -185,6 +187,46 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(self.request("GET", "/api/listing-payments/verify?reference="+ref)[1]["status"], "paid")
             for expected in (201, 402):
                 self.assertEqual(self.upload(cookie, account["email"], "Dealership", payment=ref)[0], expected)
+
+    def test_capacity_and_expiry(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import allowances
+        account, cookie = self.register("limit@example.org")
+        other, second = self.register("other@example.org")
+        start = allowances.now()
+        expiry = allowances.end("starter-weekly", start)
+        with server.connect_db() as db:
+            db.execute("""INSERT INTO listing_payments
+                (reference,email,seller_type,plan,amount_kes,status,created_at,verified_at,customer_id,expires_at)
+                VALUES (?,?,?, 'starter-weekly',750,'paid',?,?,?,?)""",
+                ("plan1",account["email"],"Dealership",start,start,account["id"],expiry))
+        def save(i):
+            return self.upload(cookie,account["email"],"Dealership",submission=f"{i:032x}")
+        def left():
+            return self.request("GET","/api/account/allowance",cookie=cookie)[1]["remaining"]
+        self.assertEqual(self.upload(second,other["email"],"Dealership",submission="a"*32)[0],409)
+        self.assertEqual(left(),10)
+        with self.assertLogs(level="ERROR"), patch.object(server, "listing_from_row", side_effect=RuntimeError("rollback")):
+            self.assertEqual(save(0)[0],500)
+        self.assertEqual(left(),10)
+        first = save(1)
+        self.assertEqual(first[0],201)
+        self.assertEqual(save(1)[1]["id"],first[1]["id"])
+        self.assertEqual(left(),9)
+        self.assertEqual(self.request("DELETE","/api/listings/"+first[1]["id"],cookie=cookie)[0],200)
+        self.assertEqual(left(),9)
+        self.assertEqual(save(1)[0],409)
+        for i in range(2,10):
+            self.assertEqual(save(i)[1]["expiresAt"],expiry)
+        self.assertEqual(left(),1)
+        with ThreadPoolExecutor(2) as pool:
+            self.assertEqual(sorted(x[0] for x in pool.map(save,[10,11])),[201,409])
+        self.assertEqual(left(),0)
+        self.assertEqual(save(12)[0],409)
+        self.assertEqual(len(self.request("GET","/api/listings")[1]),9)
+        with patch.object(allowances,"now",return_value=expiry):
+            self.assertEqual(self.request("GET","/api/listings")[1],[])
+            self.assertTrue(all(i["status"]=="expired" for i in self.request("GET","/api/account/listings",cookie=cookie)[1]))
 
     def test_reserved_test_account(self):
         account, cookie = self.register("qa@example.test")

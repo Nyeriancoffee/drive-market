@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import accounts
+import allowances
 import cloud_store
 import shutil
 import hashlib
@@ -59,7 +60,8 @@ def initialize():
     if cloud_store.enabled():
         cloud_store.validate()
         with connect_db() as db:
-            db.execute("SELECT id FROM drive_market.listings LIMIT 0")
+            db.execute("BEGIN IMMEDIATE")
+            allowances.initialize(db)
         return
     UPLOADS.mkdir(exist_ok=True)
     with connect_db() as db:
@@ -117,6 +119,7 @@ def initialize():
             consumed_at TEXT
         )""")
         accounts.initialize(db)
+        allowances.initialize(db, sqlite=True)
 
 
 def image_signature_ok(content_type: str, content: bytes) -> bool:
@@ -143,6 +146,7 @@ def listing_from_row(row):
     return {
         "id": row["id"],
         "mode": row["kind"],
+        "expiresAt": row["expires_at"],
         "year": row["year"],
         "make": row["make"],
         "model": row["model"],
@@ -333,7 +337,7 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
         listing["sellerName"] = row["seller_name"]
         listing["sellerPhone"] = row["seller_phone"]
         listing["sellerEmail"] = row["seller_email"] or ""
-        listing["status"] = row["status"]
+        listing["status"] = allowances.status(row)
         listing["createdAt"] = row["created_at"]
         listing["source"] = "seller"
         return apply_merchandising(listing, merchandising_map())
@@ -367,15 +371,20 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
         if self.path == "/api/account/options":
             return self.send_json(200, {"mail": bool(os.getenv("RESEND_API_KEY") and os.getenv("MAIL_FROM"))})
         path = urlsplit(self.path).path
-        if path in ("/api/account/me", "/api/account/listings"):
+        if path in ("/api/account/me", "/api/account/listings", "/api/account/allowance"):
             customer = accounts.current_customer(self, connect_db)
             if customer is None:
                 return self.send_json(401, {"error": "Sign in to your customer account."})
+            if path.endswith("/allowance"):
+                with connect_db() as db:
+                    plan = allowances.current(db, customer)
+                    return self.send_json(200, {"remaining": 10-plan["slots_used"], "expiresAt": plan["expires_at"],
+                                                "plan": plan["plan"]} if plan else {"remaining": 0})
             if path.endswith("/me"):
                 return self.send_json(200, accounts.public_customer(customer))
             with connect_db() as db:
                 rows = db.execute("SELECT * FROM listings WHERE customer_id=? ORDER BY created_at DESC", (customer["id"],)).fetchall()
-            return self.send_json(200, [{**listing_from_row(row), "status": row["status"]} for row in rows])
+            return self.send_json(200, [{**listing_from_row(row), "status": allowances.status(row)} for row in rows])
         if path == "/api/admin/customers":
             if not self.require_admin():
                 return
@@ -392,6 +401,11 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                 payment = db.execute("SELECT * FROM listing_payments WHERE reference = ?", (reference,)).fetchone()
             if payment is None:
                 return self.send_json(404, {"error": "Payment reference not found."})
+            if payment["status"] in ("paid", "used", "failed"):
+                state = payment["status"]
+                if payment["expires_at"] and payment["expires_at"] <= allowances.now():
+                    state = "expired"
+                return self.send_json(200, {"status": state, "reference": reference})
             try:
                 result = self.paystack_request("/transaction/verify/" + reference)
             except PaymentRejected as error:
@@ -402,11 +416,10 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
             paid = (data.get("status") == "success" and data.get("reference") == reference
                     and data.get("currency") == "KES" and int(data.get("amount", 0)) == payment["amount_kes"] * 100)
             if paid and payment["status"] != "used":
+                stamp = allowances.now()
                 with connect_db() as db:
-                    db.execute("UPDATE listing_payments SET status = 'paid', verified_at = ? WHERE reference = ? AND status != 'used'",
-                               (datetime.now(timezone.utc).isoformat(), reference))
-                return self.send_json(200, {"status": "paid", "reference": reference})
-            if payment["status"] == "paid":
+                    db.execute("UPDATE listing_payments SET status = 'paid', verified_at = ?, expires_at=? WHERE reference = ? AND status='pending'",
+                               (stamp, allowances.end(payment["plan"], stamp), reference))
                 return self.send_json(200, {"status": "paid", "reference": reference})
             if data.get("status") in ("failed", "abandoned", "reversed"):
                 return self.send_json(200, {"status": "failed", "reference": reference})
@@ -438,7 +451,7 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
             return self.send_json(200, [apply_merchandising(item, merch, public=True) for item in visible])
         if path == "/api/listings":
             with connect_db() as db:
-                rows = db.execute("SELECT * FROM listings WHERE status = 'active' AND NOT EXISTS (SELECT 1 FROM customers WHERE id=listings.customer_id AND suspended=1) ORDER BY created_at DESC").fetchall()
+                rows = db.execute("SELECT * FROM listings WHERE status = 'active' AND (expires_at IS NULL OR expires_at>?) AND NOT EXISTS (SELECT 1 FROM customers WHERE id=listings.customer_id AND suspended=1) ORDER BY created_at DESC", (allowances.now(),)).fetchall()
             merch = merchandising_map()
             return self.send_json(200, [apply_merchandising(listing_from_row(row), merch, public=True) for row in rows])
         static_paths = {"/", "/index.html", "/styles.css", "/app.js", "/admin.html", "/admin.css", "/admin.js", "/admin-tools.js", "/accounts.js"}
@@ -564,6 +577,8 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                 return self.send_json(400, {"error": "Enter a discounted price below the asking price."})
             if new_price is not None and new_price >= price:
                 return self.send_json(400, {"error": "Offer price must be below the asking price."})
+            if status == "active" and row and allowances.status(row) == "expired":
+                return self.send_json(409, {"error": "This advertising period has expired."})
             if status is not None:
                 if demo_item:
                     db.execute("INSERT INTO demo_listing_controls (id, status) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET status = excluded.status", (listing_id, status))
@@ -610,6 +625,12 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                 amount_kes = self.listing_fee(seller_type, plan, payment_method)
             except ValueError as error:
                 return self.send_json(400, {"error": str(error)})
+            if plan in allowances.STARTER:
+                if not customer:
+                    return self.send_json(401, {"error": "Sign in to use a 10-car Starter plan."})
+                with connect_db() as db:
+                    if allowances.current(db, customer):
+                        return self.send_json(409, {"error": "An active allowance is available. Reopen the listing form to use it."})
             if payment_method == "M-Pesa":
                 phone = re.sub(r"[\s()\-]", "", str(payload.get("phone", "")))
                 match = re.fullmatch(r"(?:\+?254|0)([17]\d{8})", phone)
@@ -623,10 +644,10 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                     return self.send_json(400, {"error": "A valid payment request ID is required."})
                 reference = "dm-" + request_id
                 with connect_db() as db:
-                    inserted = db.execute("INSERT INTO listing_payments (reference, email, seller_type, plan, amount_kes, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(reference) DO NOTHING",
-                                          (reference, email, seller_type, plan, amount_kes, datetime.now(timezone.utc).isoformat())).rowcount
+                    inserted = db.execute("INSERT INTO listing_payments (reference, email, seller_type, plan, amount_kes, created_at, customer_id) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(reference) DO NOTHING",
+                                          (reference, email, seller_type, plan, amount_kes, allowances.now(), customer["id"] if customer else None)).rowcount
                     existing = db.execute("SELECT * FROM listing_payments WHERE reference = ?", (reference,)).fetchone()
-                    if (existing["email"], existing["seller_type"], existing["plan"]) != (email, seller_type, plan):
+                    if existing["customer_id"] != (customer["id"] if customer else None) or (existing["email"], existing["seller_type"], existing["plan"]) != (email, seller_type, plan):
                         return self.send_json(409, {"error": "This payment request belongs to different listing details."})
                 if not inserted and existing["status"] == "failed":
                     return self.send_json(409, {"error": "Previous request rejected. Start a new payment.", "status": "failed"})
@@ -669,8 +690,8 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
             if not result.get("status") or not result.get("data", {}).get("authorization_url"):
                 return self.send_json(502, {"error": "The payment provider did not return a checkout link."})
             with connect_db() as db:
-                db.execute("INSERT INTO listing_payments (reference, email, seller_type, plan, amount_kes, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                           (reference, email, seller_type, plan, amount_kes, datetime.now(timezone.utc).isoformat()))
+                db.execute("INSERT INTO listing_payments (reference, email, seller_type, plan, amount_kes, created_at, customer_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                           (reference, email, seller_type, plan, amount_kes, allowances.now(), customer["id"] if customer else None))
             return self.send_json(201, {"reference": reference, "authorization_url": result["data"]["authorization_url"],
                                         "amount_kes": amount_kes})
 
@@ -730,16 +751,38 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
             return self.send_json(403, {"error": "Use the email associated with your account."})
         if seller_email and (len(seller_email) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", seller_email)):
             return self.send_json(400, {"error": "Enter a valid seller contact email."})
-        payment_reference = fields.get("payment_reference", "")
+        payment_reference = ""
+        submission = fields.get("submission_id", "")
+        if submission and not re.fullmatch("[a-f0-9]{32}", submission):
+            return self.send_json(400, {"error": "Invalid submission ID."})
+        def previous(db):
+            if customer and submission:
+                return db.execute("""SELECT s.listing_id,l.* FROM vehicle_submissions s LEFT JOIN listings l
+                                  ON l.id=s.listing_id WHERE s.customer_id=? AND s.submission_id=?""",
+                                  (customer["id"], submission)).fetchone()
+
         if fields["kind"] == "cars":
-            if not payment_reference:
-                return self.send_json(402, {"error": "Pay the vehicle listing fee and verify payment before submitting photos."})
+            payment_reference = fields.get("payment_reference", "")
             with connect_db() as db:
-                payment = db.execute("SELECT seller_type, status, email FROM listing_payments WHERE reference = ?", (payment_reference,)).fetchone()
-            if payment is None or payment["status"] != "paid":
-                return self.send_json(402, {"error": "The listing fee has not been verified. Complete checkout before submitting photos."})
-            if payment["seller_type"] != fields["seller_type"] or (customer and payment["email"] != customer["email"]):
-                return self.send_json(403, {"error": "The verified payment plan does not match this seller type."})
+                prior = previous(db)
+                if prior:
+                    if not prior["id"]:
+                        return self.send_json(409, {"error": "This submission was deleted."})
+                    return self.send_json(200, {**listing_from_row(prior), "status": allowances.status(prior)})
+                if fields.get("use_allowance") == "true":
+                    payment = allowances.current(db, customer)
+                    if not payment:
+                        return self.send_json(409, {"error": "No slots remain or the plan expired. Reopen the form."})
+                    payment_reference = payment["reference"]
+                else:
+                    payment = db.execute("SELECT * FROM listing_payments WHERE reference=?", (payment_reference,)).fetchone()
+                    if not payment or payment["status"] != "paid":
+                        return self.send_json(402, {"error": "A verified, unused payment or an active allowance is required."})
+                if payment["seller_type"] != fields["seller_type"] or payment["email"] != seller_email or (
+                        payment["customer_id"] and (not customer or payment["customer_id"] != customer["id"])):
+                    return self.send_json(403, {"error": "Payment does not match this seller."})
+                if not payment["expires_at"] or payment["expires_at"] <= allowances.now():
+                    return self.send_json(409, {"error": "This payment period expired."})
         owner_token = fields.get("owner_token", "")
         if owner_token and len(owner_token) < 32:
             return self.send_json(400, {"error": "Invalid listing owner key."})
@@ -785,11 +828,12 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                 if customer and not db.execute("SELECT 1 FROM customers WHERE id=? AND category=? AND suspended=0",
                                                (customer["id"], customer["category"])).fetchone():
                     raise RuntimeError("Account changed. Please sign in again.")
+                expiry = None
                 if payment_reference:
-                    cursor = db.execute("UPDATE listing_payments SET status = 'used', consumed_at = ? WHERE reference = ? AND status = 'paid'",
-                                        (now, payment_reference))
-                    if cursor.rowcount != 1:
-                        raise RuntimeError("This verified listing fee was already used. Please start a new checkout.")
+                    if previous(db):
+                        raise allowances.Unavailable()
+                    expiry = allowances.reserve(db, payment_reference, customer, role, seller_email,
+                                                listing_id, submission, now)
                 db.execute("""INSERT INTO listings (
                     id, kind, year, make, model, trim, body, price, location, mileage,
                     fuel, transmission, seller_type, seller_name, seller_phone,
@@ -800,14 +844,25 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                      fields["seller_name"], fields["seller_phone"],
                      1 if fields.get("broker_public", "true").lower() == "true" else 0,
                      fields["condition"], fields["description"], json.dumps(stored_names), now, None if customer else owner_token_hash, seller_email, customer["id"] if customer else None))
+                if expiry:
+                    db.execute("UPDATE listings SET expires_at=? WHERE id=?", (expiry, listing_id))
                 if seller_email.endswith("@example.test"):
                     db.execute("UPDATE listings SET status='hidden' WHERE id=?", (listing_id,))
                 row = db.execute("SELECT * FROM listings WHERE id = ?", (listing_id,)).fetchone()
-            return self.send_json(201, {**listing_from_row(row), "status": row["status"]})
+                result = {**listing_from_row(row), "status": row["status"]}
+        except allowances.Unavailable:
+            self.remove_listing_photos(stored_names)
+            with connect_db() as db:
+                prior = previous(db)
+                if prior and prior["id"]:
+                    return self.send_json(200, {**listing_from_row(prior), "status": allowances.status(prior)})
+            return self.send_json(409, {"error": "The payment or slot is no longer available. Reopen the form."})
         except Exception as error:
             logging.exception("Could not save marketplace listing %s", listing_id)
             self.remove_listing_photos(stored_names)
             return self.send_json(500, {"error": "Could not save the listing. Contact support before retrying payment."})
+        return self.send_json(201, result)
+
     def log_message(self, format, *args):
         print(f"[{self.log_date_time_string()}] {self.address_string()} {format % args}")
 

@@ -116,11 +116,22 @@ function customerForm(register = false, reset = false) {
   };
 }
 
+function planDate(value) {
+  return new Date(value).toLocaleString('en-KE', {dateStyle:'medium', timeStyle:'short', timeZone:'Africa/Nairobi'}) + ' EAT';
+}
+
+function allowanceMarkup(plan) {
+  return `<strong>Starter · ${Number(plan.remaining)} of 10 car slots left</strong>
+    <progress max="10" value="${10-Number(plan.remaining)}" style="display:block;width:100%;accent-color:#17533c;margin:10px 0" aria-label="Car slots used"></progress>
+    <small>All cars expire ${esc(planDate(plan.expiresAt))}. Deleting a car does not restore its slot.</small>`;
+}
+
 async function customerDashboard() {
   if (!customerAccount) return customerForm();
   const account = customerAccount;
   openDialog(`<h2 class="dialog-title" id="dialog-title">My account</h2>
     <div class="account-profile"><strong>${esc(account.name)}</strong><span>${esc(account.category)}</span><span>${esc(account.email)}</span>${account.organization ? '<span>'+esc(account.organization)+'</span>' : ''}</div>
+    <div id="account-plan" hidden></div>
     <div class="account-actions">${account.category !== "Buyer" ? '<button class="button button-dark" id="customer-sell">Create a listing</button>' : '<button class="button button-dark" id="customer-browse">Browse marketplace</button>'}
       <button class="outline-button" id="customer-logout">Sign out</button></div>
     <h3 class="account-subtitle">${account.category === "Buyer" ? "Your activity" : "My listings"}</h3>
@@ -138,9 +149,17 @@ async function customerDashboard() {
   }
   document.querySelector("#customer-sell").onclick = () => sellForm(account.category);
   try {
+    const planPanel = document.querySelector("#account-plan");
+    if (["Dealership","Broker / agent","Organization / fleet"].includes(account.category)) {
+      customerApi("/api/account/allowance").then(plan => {
+        planPanel.hidden = false;
+        planPanel.className = "listing-fee-summary";
+        planPanel.innerHTML = plan.remaining ? allowanceMarkup(plan) : "<strong>No remaining car slots</strong><p>Choose a Starter plan when you list your next car.</p>";
+      }).catch(() => { planPanel.hidden=false; planPanel.textContent="Plan details unavailable."; });
+    }
     const listings = await customerApi("/api/account/listings");
     panel.innerHTML = listings.length ? listings.map(item => `<article class="account-listing">
-      <div><strong>${esc(item.make)} ${esc(item.model)}</strong><small>KES ${Number(item.price).toLocaleString("en-KE")} · ${item.status === "active" ? "Visible" : "Hidden"}</small></div>
+      <div><strong>${esc(item.make)} ${esc(item.model)}</strong><small>KES ${Number(item.price).toLocaleString("en-KE")} · ${item.status === "active" ? "Visible" : item.status === "expired" ? "Expired" : "Hidden"}${item.expiresAt ? "<br>"+(item.status==="expired"?"Ended ":"Ends ")+esc(planDate(item.expiresAt)) : ""}</small></div>
       <button type="button" class="outline-button" data-owned-listing="${esc(item.id)}">Delete</button></article>`).join("") : "You have not published any listings from this account yet.";
     panel.onclick = async event => {
       const button = event.target.closest("[data-owned-listing]");

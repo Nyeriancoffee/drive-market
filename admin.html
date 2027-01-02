@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="admin.css?v=20270102-manage">
-  <script src="admin.js?v=20270102-manage" defer></script>
+  <script src="admin.js?v=20270102-periods" defer></script>
   <script src="admin-tools.js?v=20261220-contact5" defer></script>
 </head>
 <body>
@@ -43,12 +43,12 @@
       <div class="stat-grid" aria-label="Listing totals">
         <article class="stat-card"><span>All marketplace listings</span><strong id="total-count">0</strong></article>
         <article class="stat-card"><span>Visible</span><strong id="active-count">0</strong></article>
-        <article class="stat-card"><span>Hidden</span><strong id="hidden-count">0</strong></article>
+        <article class="stat-card"><span>Hidden or expired</span><strong id="hidden-count">0</strong></article>
       </div>
       <div class="inventory-panel">
         <div class="toolbar">
           <div><h2>Marketplace inventory</h2><p id="listing-summary">Loading listings…</p></div>
-          <div class="filters"><label class="search-label" for="admin-search">Search<input id="admin-search" type="search" placeholder="Make, seller or location"></label><label for="status-filter">Status<select id="status-filter"><option value="all">All listings</option><option value="active">Visible</option><option value="hidden">Hidden</option></select></label></div>
+          <div class="filters"><label class="search-label" for="admin-search">Search<input id="admin-search" type="search" placeholder="Make, seller or location"></label><label for="status-filter">Status<select id="status-filter"><option value="all">All listings</option><option value="active">Visible</option><option value="hidden">Hidden</option><option value="expired">Expired</option></select></label></div>
         </div>
         <div class="table-scroll"><table><thead><tr><th>Listing</th><th>Seller</th><th>Price</th><th>Status</th><th>Manage</th></tr></thead><tbody id="listing-rows"></tbody></table></div>
         <div class="empty-state hidden" id="empty-state"><div class="empty-mark">⌕</div><h3>No listings found</h3><p>Try clearing the search or status filter.</p></div>
