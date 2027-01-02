@@ -65,7 +65,7 @@ class AccountTests(unittest.TestCase):
         return data, cookie.split(";")[0]
 
     def test_admin_management(self):
-        account, cookie = self.register("manage@example.test")
+        account, cookie = self.register("manage@example.org")
         path = "/api/admin/customers/" + account["id"]
         auth = {"Authorization":"Basic "+base64.b64encode(b"test-admin:test-only-password-1234").decode()}
         def change(action, **data):
@@ -161,6 +161,17 @@ class AccountTests(unittest.TestCase):
             stored = db.execute("SELECT password_hash FROM customers WHERE id=?", (dealer["id"],)).fetchone()[0]
             self.assertNotIn("test-only-customer-password", stored)
             self.assertEqual(len(stored.split(":")), 2)
+
+    def test_reserved_test_account(self):
+        account, cookie = self.register("qa@example.test")
+        with patch.dict(os.environ, {"PAYSTACK_SECRET_KEY": ""}):
+            status, data, _ = self.request("POST", "/api/listing-payments/initialize",
+                                          {"email": account["email"]}, cookie)
+            self.assertEqual(status, 403)
+            self.assertIn("test mode", data["error"])
+        self.assertEqual(self.upload(cookie, account["email"], "Dealership")[0], 201)
+        self.assertEqual(self.request("GET", "/api/listings")[1], [])
+        self.assertEqual(self.request("GET", "/api/account/listings", cookie=cookie)[1][0]["status"], "hidden")
 
     def test_legacy_guest_listing(self):
         status, item, _ = self.upload(None, "guest@example.test", "Private owner", False)

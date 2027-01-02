@@ -566,6 +566,8 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
             if payload.get("account_required") and not customer:
                 return self.send_json(401, {"error": "Sign in again before starting payment."})
             email = str(payload.get("email", "")).strip().lower()
+            if email.endswith("@example.test") and not os.getenv("PAYSTACK_SECRET_KEY", "").strip().startswith("sk_test_"):
+                return self.send_json(403, {"error": "Test accounts require Paystack test mode."})
             if len(email) > 254 or "@" not in email or "." not in email.rsplit("@", 1)[-1]:
                 return self.send_json(400, {"error": "Enter a valid email address for your payment receipt."})
             seller_type = str(payload.get("seller_type", ""))
@@ -758,6 +760,8 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                      fields["seller_name"], fields["seller_phone"],
                      1 if fields.get("broker_public", "true").lower() == "true" else 0,
                      fields["condition"], fields["description"], json.dumps(stored_names), now, None if customer else owner_token_hash, seller_email, customer["id"] if customer else None))
+                if seller_email.endswith("@example.test"):
+                    db.execute("UPDATE listings SET status='hidden' WHERE id=?", (listing_id,))
                 row = db.execute("SELECT * FROM listings WHERE id = ?", (listing_id,)).fetchone()
             return self.send_json(201, listing_from_row(row))
         except Exception as error:
