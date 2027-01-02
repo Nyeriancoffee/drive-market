@@ -86,6 +86,7 @@ async function collectListingFee(form,values){
   }
   const response=await fetch('/api/listing-payments/initialize',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:sellerDraft.email,seller_type:sellerDraft.role,account_required:!!customerAccount,plan,payment_method:'M-Pesa',phone,request_id:requestId})});
   const initialized=await response.json().catch(()=>({}));
+  if(initialized.status==='failed')sessionStorage.removeItem(cacheKey);
   if(!response.ok)throw new Error(initialized.error||'Could not start the M-Pesa request.');
   const deadline=Date.now()+190000;
   const message=initialized.test_mode?'Paystack test mode simulates M-Pesa using 0710000000. No real phone prompt is sent.':'Check your phone for the M-Pesa prompt and approve the payment.';
@@ -94,8 +95,12 @@ async function collectListingFee(form,values){
     await new Promise(resolve=>setTimeout(resolve,10000));
     let checked;
     try{checked=await fetch(`/api/listing-payments/verify?reference=${encodeURIComponent(initialized.reference)}`,{cache:'no-store'});}catch{continue}
-    if(!checked.ok)continue;
     const result=await checked.json().catch(()=>({}));
+    if(!checked.ok){
+      if(status)status.textContent='Payment verification unavailable. Retrying the same request. No photos uploaded.';
+      if(result.retryable===false)throw new Error(result.error);
+      continue;
+    }
     if(result.status==='paid')return initialized.reference;
     if(result.status==='failed'){
       sessionStorage.removeItem(cacheKey);
@@ -141,13 +146,13 @@ async function publishLocalListing(form){
   let status=form.querySelector('.submit-status');
   if(!status){status=document.createElement('p');status.className='submit-status';status.setAttribute('role','status');button.before(status)}
   button.disabled=true;
-  button.innerHTML='Start secure payment…';
-  status.textContent='Complete and verify the advertising fee first. Your photos will not be uploaded before payment confirmation.';
+  button.innerHTML=part?'Preparing upload…':'Start secure payment…';
+  status.textContent=part?'Preparing listing and photos…':'Complete and verify the advertising fee first. Your photos will not be uploaded before payment confirmation.';
   try{
     const paymentReference=await collectListingFee(form,values);
     if(paymentReference)payload.append('payment_reference',paymentReference);
     button.innerHTML='Uploading photos…';
-    status.textContent='Payment verified. Uploading listing details and photos…';
+    status.textContent=part?'Uploading listing details and photos…':'Payment verified. Uploading listing details and photos…';
     const serverListing=await new Promise((resolve,reject)=>{
       const request=new XMLHttpRequest();
       request.open('POST','/api/listings');
@@ -168,14 +173,14 @@ async function publishLocalListing(form){
     }
     if(!customerAccount){try{const tokens=JSON.parse(localStorage.getItem('driveMarketOwnerTokens')||'{}');tokens[serverListing.id]=ownerToken;localStorage.setItem('driveMarketOwnerTokens',JSON.stringify(tokens))}catch{}}
     const listing={...serverListing,ownerToken:customerAccount?'':ownerToken,sellerType:serverListing.sellerType==='Organization / fleet'?'Organization':serverListing.sellerType};
-    (part?parts:cars).unshift(listing);
+    if(listing.status!=='hidden')(part?parts:cars).unshift(listing);
     selectedPhotos=[];
     previewUrls.forEach(url=>URL.revokeObjectURL(url));
     previewUrls=[];
     sellerDraft=null;
     closeDialog();
     setMode(part?'parts':'cars',true);
-    showToast('Listing and photos uploaded successfully.');
+    showToast(listing.status==='hidden'?'Listing saved as hidden.':'Listing and photos uploaded successfully.');
   }catch(error){
     status.textContent=error.message||'The listing could not be uploaded. Your details and photos are still here; retry when ready.';
     showToast(error.message||'The listing could not be uploaded. Please retry.');

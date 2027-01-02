@@ -110,11 +110,13 @@ class AccountTests(unittest.TestCase):
                 body["code"]=mail.call_args.args[1]
                 self.assertEqual(self.request("POST","/api/account/"+purpose,body)[0],status)
 
-    def upload(self, cookie, email, category, account_required=True):
+    def upload(self, cookie, email, category, account_required=True, payment=None):
         fields = {"kind": "parts", "year": "2020", "make": "Toyota", "model": "Harrier",
                   "price": "5000", "location": "Nairobi", "condition": "New", "description": "Test part",
                   "seller_type": category, "seller_name": "Demo", "seller_phone": "0712345678",
                   "seller_email": email, "owner_token": "x"*40}
+        if payment:
+            fields.update(kind="cars", payment_reference=payment)
         if account_required:
             fields["account_required"] = "true"
         boundary = "test-boundary"
@@ -161,6 +163,26 @@ class AccountTests(unittest.TestCase):
             stored = db.execute("SELECT password_hash FROM customers WHERE id=?", (dealer["id"],)).fetchone()[0]
             self.assertNotIn("test-only-customer-password", stored)
             self.assertEqual(len(stored.split(":")), 2)
+
+    def test_simulated_checkout(self):
+        account, cookie = self.register("testpay@example.test")
+        body = dict(email=account["email"], seller_type="Dealership", plan="starter-weekly",
+                    payment_method="M-Pesa", phone="0710000000", request_id="a"*32)
+        path = "/api/listing-payments/initialize"
+        with patch.dict(os.environ, {"PAYSTACK_SECRET_KEY":"sk_test_mock"}), patch.object(
+                server.MarketplaceHandler, "paystack_request") as provider:
+            provider.side_effect = server.PaymentRejected("Rejected")
+            self.assertEqual(self.request("POST", path, body, cookie)[1]["status"], "failed")
+            self.assertEqual(self.request("POST", path, body, cookie)[0], 409)
+            provider.assert_called_once()
+            provider.side_effect = None
+            body["request_id"] = "b"*32
+            provider.return_value = {"status": True}
+            ref = self.request("POST", path, body, cookie)[1]["reference"]
+            provider.return_value = {"status": True, "data": dict(reference=ref, status="success", currency="KES", amount=75000)}
+            self.assertEqual(self.request("GET", "/api/listing-payments/verify?reference="+ref)[1]["status"], "paid")
+            for expected in (201, 402):
+                self.assertEqual(self.upload(cookie, account["email"], "Dealership", payment=ref)[0], expected)
 
     def test_reserved_test_account(self):
         account, cookie = self.register("qa@example.test")

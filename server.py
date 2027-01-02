@@ -188,6 +188,10 @@ def apply_merchandising(item, controls, public=False):
     return result
 
 
+class PaymentRejected(RuntimeError):
+    pass
+
+
 class MarketplaceHandler(SimpleHTTPRequestHandler):
     server_version = "DriveMarketLocal/1.0"
 
@@ -263,6 +267,12 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
             logging.warning("Paystack returned HTTP %s for %s", error.code, endpoint)
+            print(f"Paystack {endpoint.split('/')[1]} HTTP {error.code}", flush=True)
+            error.close()
+            if error.code in (401, 403):
+                raise PaymentRejected("Paystack denied access. Contact support to check the merchant configuration.") from error
+            if endpoint == "/charge" and error.code in (400, 422):
+                raise PaymentRejected("Paystack rejected the M-Pesa request. Check the payment details or contact support.") from error
             raise RuntimeError("Payment provider could not process the request. Check the Paystack test key and account setup.") from error
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
             logging.warning("Paystack request failed for %s: %s", endpoint, error)
@@ -365,6 +375,8 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                 return self.send_json(404, {"error": "Payment reference not found."})
             try:
                 result = self.paystack_request("/transaction/verify/" + reference)
+            except PaymentRejected as error:
+                return self.send_json(503, {"error": str(error), "retryable": False})
             except RuntimeError as error:
                 return self.send_json(503, {"error": str(error)})
             data = result.get("data", {}) if result.get("status") else {}
@@ -597,6 +609,8 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                     existing = db.execute("SELECT * FROM listing_payments WHERE reference = ?", (reference,)).fetchone()
                     if (existing["email"], existing["seller_type"], existing["plan"]) != (email, seller_type, plan):
                         return self.send_json(409, {"error": "This payment request belongs to different listing details."})
+                if not inserted and existing["status"] == "failed":
+                    return self.send_json(409, {"error": "Previous request rejected. Start a new payment.", "status": "failed"})
                 if not inserted:
                     return self.send_json(200, {"reference": reference, "amount_kes": amount_kes, "test_mode": secret.startswith("sk_test_"), "status": "pending"})
                 try:
@@ -607,6 +621,10 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                     })
                     if not result.get("status"):
                         return self.send_json(502, {"error": "Paystack could not start the M-Pesa request. Check your Paystack account before retrying."})
+                except PaymentRejected as error:
+                    with connect_db() as db:
+                        db.execute("UPDATE listing_payments SET status='failed' WHERE reference=? AND status='pending'", (reference,))
+                    return self.send_json(502, {"error": str(error), "status": "failed"})
                 except RuntimeError:
                     # A timeout can occur after the provider accepted the charge. Keep the reference for verification.
                     return self.send_json(202, {"reference": reference, "amount_kes": amount_kes, "test_mode": secret.startswith("sk_test_"), "status": "pending"})
@@ -763,7 +781,7 @@ class MarketplaceHandler(SimpleHTTPRequestHandler):
                 if seller_email.endswith("@example.test"):
                     db.execute("UPDATE listings SET status='hidden' WHERE id=?", (listing_id,))
                 row = db.execute("SELECT * FROM listings WHERE id = ?", (listing_id,)).fetchone()
-            return self.send_json(201, listing_from_row(row))
+            return self.send_json(201, {**listing_from_row(row), "status": row["status"]})
         except Exception as error:
             logging.exception("Could not save marketplace listing %s", listing_id)
             self.remove_listing_photos(stored_names)
